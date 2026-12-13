@@ -17,7 +17,7 @@ defmodule Molt.Model.AnthropicTest do
   test "the request has the model, the system prompt and the single eval tool" do
     wire = Anthropic.to_wire(@view)
     assert wire["model"] == Molt.Config.get(:model_id)
-    assert wire["system"] == "sys"
+    assert [%{"type" => "text", "text" => "sys"}] = wire["system"]
     assert [%{"name" => "eval", "input_schema" => %{"required" => ["code"]}}] = wire["tools"]
     assert is_integer(wire["max_tokens"])
   end
@@ -49,6 +49,80 @@ defmodule Molt.Model.AnthropicTest do
     assert reply.text == "let me check"
     assert reply.evals == [%{"id" => "toolu_1", "code" => "1", "timeout_s" => 300}, %{"id" => "toolu_2", "code" => "2"}]
     assert reply.extra == %{"content" => content, "stop_reason" => "tool_use", "usage" => %{"input_tokens" => 5}}
+  end
+
+  describe "prompt caching" do
+    defp breakpoints(wire) do
+      length(Regex.scan(~r/"cache_control":\{"type":"ephemeral"\}/, JSON.encode!(wire)))
+    end
+
+    test "the shared system prompt and the last message carry breakpoints, the loop block does not" do
+      view = %{@view | system: "shared part\n\nloop part"} |> Map.put(:system_shared, "shared part")
+      wire = Anthropic.to_wire(view)
+
+      assert [
+               %{"text" => "shared part", "cache_control" => %{"type" => "ephemeral"}},
+               %{"text" => "loop part"} = specific
+             ] = wire["system"]
+
+      refute Map.has_key?(specific, "cache_control")
+      refute Enum.any?(wire["tools"], &Map.has_key?(&1, "cache_control"))
+      assert breakpoints(wire) == 2
+    end
+
+    test "two loops with different loop blocks send an identical cached prefix" do
+      a = Anthropic.to_wire(%{system: "shared\n\n# This loop\n- log: a", system_shared: "shared", messages: [%{role: "user", text: "hi"}]})
+      b = Anthropic.to_wire(%{system: "shared\n\n# This loop\n- log: b", system_shared: "shared", messages: [%{role: "user", text: "yo"}]})
+      assert a["tools"] == b["tools"]
+      assert hd(a["system"]) == hd(b["system"])
+      assert a["system"] != b["system"]
+    end
+
+    test "without a shared part the whole prompt is one cached block" do
+      assert [%{"text" => "all", "cache_control" => _}] = Anthropic.to_wire(%{system: "all", messages: [%{role: "user", text: "hi"}]})["system"]
+    end
+
+    test "a shared part that is not a prefix of the system prompt falls back to one block" do
+      wire = Anthropic.to_wire(%{system: "abc", system_shared: "zzz", messages: [%{role: "user", text: "hi"}]})
+      assert [%{"text" => "abc", "cache_control" => _}] = wire["system"]
+    end
+
+    test "the breakpoint is on the last block of the last message, and only there" do
+      messages = Anthropic.to_wire(Map.put(@view, :messages, Enum.take(@view.messages, 4)))["messages"]
+      last = List.last(messages)
+      assert %{"type" => "tool_result", "tool_use_id" => "t1", "cache_control" => %{"type" => "ephemeral"}} = List.last(last["content"])
+      assert messages |> Enum.drop(-1) |> breakpoints() == 0
+      assert breakpoints(messages) == 1
+    end
+
+    test "a trailing thinking block is skipped, since it cannot carry a breakpoint" do
+      content = [%{"type" => "text", "text" => "t"}, %{"type" => "thinking", "thinking" => "..", "signature" => "s"}]
+      view = %{system: "s", messages: [%{role: "user", text: "q"}, %{role: "assistant", text: "", evals: [], extra: %{"content" => content}}]}
+      assert [_, %{"content" => [%{"text" => "t", "cache_control" => _}, %{"type" => "thinking"} = thinking]}] = Anthropic.to_wire(view)["messages"]
+      refute Map.has_key?(thinking, "cache_control")
+    end
+
+    test "breakpoints never end up in the stored raw blocks" do
+      content = [%{"type" => "text", "text" => "t"}]
+      view = %{system: "s", messages: [%{role: "assistant", text: "", evals: [], extra: %{"content" => content}}]}
+      assert [%{"content" => [%{"cache_control" => _}]}] = Anthropic.to_wire(view)["messages"]
+      assert content == [%{"type" => "text", "text" => "t"}]
+    end
+
+    test "the live context supplies a shared part that leaves out the loop section" do
+      {shared, specific} = Molt.Context.system_parts("some-log", [])
+      view = Molt.Context.build("some-log", [])
+      assert view.system_shared == shared
+      assert view.system == shared <> "\n\n" <> specific
+      assert specific =~ "# This loop"
+      refute shared =~ "# This loop"
+      assert Molt.Context.system("other", []) =~ shared
+      assert elem(Molt.Context.system_parts("other", []), 0) == shared
+
+      [shared_block, loop_block] = Anthropic.to_wire(view)["system"]
+      assert shared_block["text"] == shared
+      assert loop_block["text"] == specific
+    end
   end
 
   describe "over HTTP" do
@@ -98,7 +172,7 @@ defmodule Molt.Model.AnthropicTest do
       assert head =~ ~r/x-api-key: test-key/i
       assert head =~ ~r/anthropic-version: 2023-06-01/i
       assert head =~ ~r/content-type: application\/json/i
-      assert %{"messages" => [%{"role" => "user"}], "tools" => [_], "system" => "s"} = body
+      assert %{"messages" => [%{"role" => "user"}], "tools" => [_], "system" => [%{"text" => "s"}]} = body
     end
 
     test "sends no key header when no key is set, as it will behind the gateway" do
@@ -107,6 +181,7 @@ defmodule Molt.Model.AnthropicTest do
       assert_receive {:request, {head, body}}
       refute head =~ ~r/x-api-key/i
       refute Map.has_key?(body, "tools")
+      refute JSON.encode!(body) =~ "cache_control"
     end
 
     test "an error status is returned, not raised" do

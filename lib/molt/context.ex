@@ -4,26 +4,47 @@ defmodule Molt.Context do
   prompt needs to be shorter or different, this is the function to change.
   """
 
-  @doc "Returns the view (`%{system: _, messages: _}`) of a log's events for `Molt.Model`."
+  @doc """
+  Returns the view of a log's events for `Molt.Model`.
+
+  `system` is the whole system prompt. `system_shared` is its leading part that
+  is the same in every loop (everything except the "This loop" section), so a
+  backend can cache it once for all loops.
+  """
   def build(log, events) do
-    %{system: system(log, events), messages: messages(events)}
+    {shared, specific} = system_parts(log, events)
+    %{system: join([shared, specific]), system_shared: shared, messages: messages(events)}
   end
 
   @doc "The system prompt for a loop."
   def system(log, events) do
+    {shared, specific} = system_parts(log, events)
+    join([shared, specific])
+  end
+
+  @doc """
+  The system prompt as `{shared, specific}`: the part every loop has in common,
+  and the part about this loop (its log, root and trust).
+  """
+  def system_parts(log, events) do
     root = Molt.Config.get(:root)
 
-    [
-      read(root, "priv/prompt.md"),
-      read(root, "kernel/INVARIANTS.md"),
-      read(root, "NOTEBOOK.md"),
-      "# System map\n\nGenerated from the running node.\n\n" <> system_map(),
+    shared =
+      join([
+        read(root, "priv/prompt.md"),
+        read(root, "kernel/INVARIANTS.md"),
+        read(root, "NOTEBOOK.md"),
+        "# System map\n\nGenerated from the running node.\n\n" <> system_map()
+      ])
+
+    specific =
       "# This loop\n\n- log: #{log}\n- root: #{root}\n- tainted: #{Molt.Trust.tainted?(events)}" <>
         if(Molt.Trust.tainted?(events), do: " (eval is disabled for this loop)", else: "")
-    ]
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.join("\n\n")
+
+    {shared, specific}
   end
+
+  defp join(parts), do: parts |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
 
   @doc "One line per module in the node: its name and the first sentence of its documentation."
   def system_map do

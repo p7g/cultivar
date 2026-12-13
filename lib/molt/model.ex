@@ -5,7 +5,9 @@ defmodule Molt.Model do
   A backend takes a view built by `Molt.Context` and returns a reply in molt's
   own shape. Provider wire formats never leave the backend module.
 
-  View: `%{system: text, messages: [message]}` where a message is one of
+  View: `%{system: text, messages: [message]}`, optionally with `system_shared: text`
+  (a leading part of `system` that is identical across loops, which a backend may
+  cache separately), where a message is one of
 
       %{role: "user", text: text}
       %{role: "assistant", text: text, evals: [%{"id" => _, "code" => _}], extra: map}

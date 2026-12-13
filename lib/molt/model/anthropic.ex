@@ -39,7 +39,7 @@ defmodule Molt.Model.Anthropic do
   @impl true
   def ping do
     view = %{system: "Reply with the single word ok.", messages: [%{role: "user", text: "ping"}]}
-    body = view |> to_wire() |> Map.put("max_tokens", 16) |> Map.delete("tools")
+    body = %{"model" => Molt.Config.get(:model_id), "max_tokens" => 16, "system" => view.system, "messages" => [%{"role" => "user", "content" => [text_block("ping")]}]}
 
     case post("/v1/messages", body) do
       {:ok, _} -> :ok
@@ -47,15 +47,63 @@ defmodule Molt.Model.Anthropic do
     end
   end
 
-  @doc "Translates a view into a Messages API request body."
-  def to_wire(%{system: system, messages: messages}) do
+  @cache %{"type" => "ephemeral"}
+
+  @doc """
+  Translates a view into a Messages API request body, with prompt caching.
+
+  The API builds the cached prefix in the order tools, system, messages, so two
+  explicit breakpoints (of the four allowed) are placed:
+
+    1. On the part of the system prompt shared by all loops (`system_shared`).
+       That entry covers the tool definition and the shared prompt, and is read
+       by every loop. The loop-specific block comes after it, so it never
+       disturbs this entry.
+    2. On the last block of the last message that can carry one. Each request's
+       prefix then contains the previous request's breakpoint, so the
+       conversation so far is read from the cache and only what is new is paid
+       for in full.
+
+  Breakpoints are added only here, on the way out; the raw blocks kept in a
+  reply's `extra` never contain one. Prefixes shorter than the model's minimum
+  are simply not cached by the API, which is not an error.
+  """
+  def to_wire(%{system: system, messages: messages} = view) do
     %{
       "model" => Molt.Config.get(:model_id),
       "max_tokens" => 8_192,
-      "system" => system,
+      "system" => system_blocks(system, view[:system_shared]),
       "tools" => [@eval_tool],
-      "messages" => messages |> Enum.map(&wire_message/1) |> merge_turns()
+      "messages" => messages |> Enum.map(&wire_message/1) |> merge_turns() |> mark_last_message()
     }
+  end
+
+  # [shared (cached), loop-specific]. Without a shared part the whole prompt is one cached block.
+  defp system_blocks(system, shared) when is_binary(shared) and shared != "" do
+    case String.split(system, shared, parts: 2) do
+      ["", rest] ->
+        rest = String.trim(rest)
+        [%{"type" => "text", "text" => shared, "cache_control" => @cache}] ++ if(rest == "", do: [], else: [%{"type" => "text", "text" => rest}])
+
+      _ ->
+        system_blocks(system, nil)
+    end
+  end
+
+  defp system_blocks(system, _), do: [%{"type" => "text", "text" => non_empty(system), "cache_control" => @cache}]
+
+  # Thinking blocks cannot carry a breakpoint; use the last block that can.
+  defp mark_last_message([]), do: []
+
+  defp mark_last_message(messages) do
+    {init, [last]} = Enum.split(messages, -1)
+    blocks = last["content"]
+    eligible = blocks |> Enum.with_index() |> Enum.filter(fn {b, _} -> b["type"] not in ["thinking", "redacted_thinking"] end)
+
+    case List.last(eligible) do
+      nil -> messages
+      {_, i} -> init ++ [%{last | "content" => List.update_at(blocks, i, &Map.put(&1, "cache_control", @cache))}]
+    end
   end
 
   @doc "Translates a Messages API response into a reply."
