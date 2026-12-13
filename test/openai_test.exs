@@ -33,8 +33,9 @@ defmodule Molt.Model.OpenAITest do
     end
 
     test "a model id can be given for one call without touching the settings" do
-      assert OpenAI.to_wire(%{system: "s", messages: []}, model_id: "deepseek-flash")["model"] == "deepseek-flash"
-      refute Molt.Config.get(:model_id) == "deepseek-flash"
+      configured = Molt.Config.get(:model_id)
+      assert OpenAI.to_wire(%{system: "s", messages: []}, model_id: "for-this-call-only")["model"] == "for-this-call-only"
+      assert Molt.Config.get(:model_id) == configured
     end
 
     test "empty text never reaches the API" do
@@ -195,6 +196,25 @@ defmodule Molt.Model.OpenAITest do
       "http://127.0.0.1:#{port}"
     end
 
+    # Serves one connection per `{status, body}`, in order, and reports each request.
+    defp serve_each(turns) do
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listener)
+      test = self()
+
+      spawn_link(fn ->
+        for {status, body} <- turns do
+          {:ok, socket} = :gen_tcp.accept(listener, 10_000)
+          send(test, {:request, read_request(socket, "")})
+          respond(socket, status, body)
+        end
+
+        :gen_tcp.close(listener)
+      end)
+
+      "http://127.0.0.1:" <> Integer.to_string(port)
+    end
+
     defp respond(socket, status, body) do
       payload = if is_binary(body), do: body, else: JSON.encode!(body)
       :gen_tcp.send(socket, "HTTP/1.1 #{status} X\r\ncontent-type: application/json\r\ncontent-length: #{byte_size(payload)}\r\nconnection: close\r\n\r\n#{payload}")
@@ -253,6 +273,23 @@ defmodule Molt.Model.OpenAITest do
         assert {:error, {:http, 400, body}} = OpenAI.complete(@view)
         assert body =~ "reasoning_content"
       end)
+    end
+
+    test "a 429 is retried like a 500, 502 or 503" do
+      base = serve_each([{429, %{"error" => %{"message" => "rate limited"}}}, {200, @response}])
+
+      direct(base, "k", fn -> assert {:ok, %{evals: [_, _]}} = OpenAI.complete(@view) end)
+
+      assert_receive {:request, _}, 10_000
+      assert_receive {:request, _}, 10_000
+      refute_receive {:request, _}, 100
+    end
+
+    test "a status that is not retried is returned after one attempt" do
+      base = serve_each([{400, %{"error" => %{"message" => "bad request"}}}])
+      direct(base, "k", fn -> assert {:error, {:http, 400, _}} = OpenAI.complete(@view) end)
+      assert_receive {:request, _}
+      refute_receive {:request, _}, 2_500
     end
 
     test "a body that is not JSON is an error, not a crash" do

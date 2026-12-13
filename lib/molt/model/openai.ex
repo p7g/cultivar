@@ -142,6 +142,8 @@ defmodule Molt.Model.OpenAI do
   defp excerpt(text), do: String.slice(text, 0, 300)
   defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
 
+  # A 429 (rate limited) and the transient 5xx answers are tried again, up to four
+  # attempts, with a growing pause. Every other status is returned at once.
   defp post(path, body, attempt \\ 1) do
     case request(path, JSON.encode!(body)) do
       {:ok, {{_, 200, _}, _headers, response}} ->
@@ -150,7 +152,7 @@ defmodule Molt.Model.OpenAI do
           {:error, _} -> {:error, {:bad_response, String.slice(response, 0, 500)}}
         end
 
-      {:ok, {{_, status, _}, _headers, _response}} when status in [500, 502, 503] and attempt < 4 ->
+      {:ok, {{_, status, _}, _headers, _response}} when status in [429, 500, 502, 503] and attempt < 4 ->
         Process.sleep(attempt * attempt * 2_000)
         post(path, body, attempt + 1)
 
