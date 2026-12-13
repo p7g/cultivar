@@ -254,9 +254,11 @@ defmodule Gateway do
         usage = with {:ok, %{"usage" => %{} = usage}} <- JSON.decode(response), do: usage, else: (_ -> %{})
         tokens = usage |> Map.take(~w(input_tokens output_tokens cache_creation_input_tokens cache_read_input_tokens)) |> Map.values() |> Enum.filter(&is_integer/1) |> Enum.sum()
         Gateway.Budget.record(tokens)
-        entry = %{"ts" => DateTime.utc_now() |> DateTime.to_iso8601(), "status" => status, "model" => model, "input_tokens" => usage["input_tokens"], "output_tokens" => usage["output_tokens"]}
+        # With prompt caching, input_tokens counts only what was not cached, so the cache fields are logged too.
+        counts = Map.take(usage, ~w(input_tokens output_tokens cache_creation_input_tokens cache_read_input_tokens))
+        entry = Map.merge(%{"ts" => DateTime.utc_now() |> DateTime.to_iso8601(), "status" => status, "model" => model, "input_tokens" => nil, "output_tokens" => nil}, counts)
         File.write!(Path.join(Gateway.Config.state(), "usage.jsonl"), JSON.encode!(entry) <> "\n", [:append])
-        log("#{status} #{model} in=#{usage["input_tokens"]} out=#{usage["output_tokens"]}")
+        log("#{status} #{model} in=#{usage["input_tokens"]} cache_write=#{usage["cache_creation_input_tokens"]} cache_read=#{usage["cache_read_input_tokens"]} out=#{usage["output_tokens"]}")
         {status, response}
 
       {:error, reason} ->

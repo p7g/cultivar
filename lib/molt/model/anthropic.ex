@@ -33,7 +33,34 @@ defmodule Molt.Model.Anthropic do
 
   @impl true
   def complete(view) do
-    with {:ok, response} <- post("/v1/messages", to_wire(view)), do: {:ok, from_wire(response)}
+    with {:ok, response} <- send_messages(to_wire(view)) do
+      # Remember which system prompt this reply was made under. See `wire_message/2`.
+      {:ok, response |> from_wire() |> put_in([:extra, "system_sha"], system_sha(view.system))}
+    end
+  end
+
+  @impl true
+  def probe(view) do
+    case view |> to_wire() |> Map.put("max_tokens", 16) |> send_messages() do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  # The API ties each reasoning block to the conversation it was made in, and
+  # rejects the whole request if one no longer fits. `wire_message/2` drops the
+  # blocks it knows are stale. This is the fallback for any it did not know
+  # about: send once more with no reasoning blocks at all.
+  defp send_messages(body) do
+    case post("/v1/messages", body) do
+      {:error, {:http, 400, reason}} = error ->
+        if reason =~ "thinking" and reason =~ "bound to a different conversation",
+          do: post("/v1/messages", Map.update!(body, "messages", &Enum.map(&1, fn m -> %{m | "content" => without_thinking(m["content"])} end))),
+          else: error
+
+      other ->
+        other
+    end
   end
 
   @impl true
@@ -74,7 +101,7 @@ defmodule Molt.Model.Anthropic do
       "max_tokens" => 8_192,
       "system" => system_blocks(system, view[:system_shared]),
       "tools" => [@eval_tool],
-      "messages" => messages |> Enum.map(&wire_message/1) |> merge_turns() |> mark_last_message()
+      "messages" => messages |> Enum.map(&wire_message(&1, system_sha(system))) |> merge_turns() |> mark_last_message()
     }
   end
 
@@ -120,19 +147,37 @@ defmodule Molt.Model.Anthropic do
     %{text: text, evals: evals, extra: extra}
   end
 
-  defp wire_message(%{role: "user", text: text}), do: {"user", [text_block(text)]}
+  defp wire_message(%{role: "user", text: text}, _sha), do: {"user", [text_block(text)]}
 
-  defp wire_message(%{role: "result", id: id, ok: ok, text: text}) do
+  defp wire_message(%{role: "result", id: id, ok: ok, text: text}, _sha) do
     {"user", [%{"type" => "tool_result", "tool_use_id" => id, "content" => non_empty(text), "is_error" => not ok}]}
   end
 
-  # Replies that came from this API go back exactly as they arrived.
-  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content}}), do: {"assistant", content}
+  # Replies that came from this API go back exactly as they arrived, with one
+  # exception. A reasoning block is only valid under the system prompt it was
+  # made with, and this system's prompt changes whenever a promotion touches the
+  # prompt, the notebook or a module's description. Blocks made under a
+  # different prompt (or before this was recorded) are left out.
+  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra}, sha) do
+    {"assistant", if(extra["system_sha"] == sha, do: content, else: without_thinking(content))}
+  end
 
-  defp wire_message(%{role: "assistant", text: text, evals: evals}) do
+  defp wire_message(%{role: "assistant", text: text, evals: evals}, _sha) do
     uses = for eval <- evals, do: %{"type" => "tool_use", "id" => eval["id"], "name" => "eval", "input" => Map.take(eval, ["code", "timeout_s"])}
     {"assistant", if(text == "" and uses != [], do: uses, else: [text_block(text) | uses])}
   end
+
+  defp without_thinking(blocks) when is_list(blocks) do
+    case Enum.reject(blocks, &(&1["type"] in ["thinking", "redacted_thinking"])) do
+      [] -> [text_block("")]
+      kept -> kept
+    end
+  end
+
+  defp without_thinking(other), do: other
+
+  @doc "A short fingerprint of a system prompt, stored with each reply made under it."
+  def system_sha(system), do: :crypto.hash(:sha256, system) |> Base.encode16(case: :lower) |> binary_part(0, 16)
 
   # The API wants alternating turns, with tool results first in a user turn.
   defp merge_turns(turns) do
