@@ -79,6 +79,7 @@ defmodule Molt.ContextTest do
     assert length(String.split(system, "# Invariants")) == 2
     assert system =~ "- log: some-log"
     assert system =~ "- tainted: false"
+    refute system =~ "- root:"
 
     # Only a pointer to the notebook and the map, with how to read them.
     assert system =~ "## The notebook and the system map"

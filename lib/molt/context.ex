@@ -30,7 +30,10 @@ defmodule Molt.Context do
 
   @doc """
   The system prompt as `{shared, specific}`: the part every loop has in common,
-  and the part about this loop (its log, root and trust).
+  and the part about this loop (its log and trust). The root is left out on purpose:
+  the canary runs from a worktree, and a different root would change the system
+  prompt, and with it the cache and the reasoning blocks, for the promoting
+  conversation. `priv/prompt.md` says how to find it.
   """
   def system_parts(log, events) do
     root = Molt.Config.get(:root)
@@ -42,7 +45,7 @@ defmodule Molt.Context do
       ])
 
     specific =
-      "# This loop\n\n- log: #{log}\n- root: #{root}\n- tainted: #{Molt.Trust.tainted?(events)}" <>
+      "# This loop\n\n- log: #{log}\n- tainted: #{Molt.Trust.tainted?(events)}" <>
         if(Molt.Trust.tainted?(events), do: " (eval is disabled for this loop)", else: "")
 
     {shared, specific}
