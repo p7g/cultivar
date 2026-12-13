@@ -255,14 +255,33 @@ defmodule Molt.Compact do
   @doc """
   Compacts the log now. Returns `{:ok, compacted_event}` or `{:skipped, reason}`;
   either way the outcome is in the log (a `compacted` or a `compact_skipped` event),
-  which also answers any outstanding request. Never raises on a failed model call.
+  which also answers any outstanding request. Never raises: a failed model call, or a crash anywhere in
+  the compaction (a bad setting, say), becomes a `compact_skipped` event with `failed` true, which also
+  stops the size trigger until a new model call reports a size, so it is not retried on every step.
 
   Options: `:trigger` (`"request"`, `"size"`, `"too_long"`), `:keep_tokens`.
   The focus comes from the outstanding requests.
   """
   def perform(log, events, opts \\ []) do
+    do_perform(log, events, opts)
+  catch
+    kind, reason ->
+      reason = "compaction crashed: " <> Exception.format(kind, reason) |> String.slice(0, 1_000)
+      trigger = opts[:trigger] || "request"
+      # The last line of defence: if even this cannot be written, the turn still goes on.
+      ids = try(do: Enum.map(outstanding(events), & &1["id"]), catch: (_, _ -> []))
+
+      try do
+        skipped(log, reason, true, trigger, ids)
+      catch
+        _, _ -> {:skipped, reason}
+      end
+  end
+
+  defp do_perform(log, events, opts) do
     trigger = opts[:trigger] || "request"
     requests = outstanding(events)
+
     focus = requests |> Enum.map(& &1["body"]["focus"]) |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join("; ")
     ids = Enum.map(requests, & &1["id"])
     size_before = last_size(events) || estimate(log, events)

@@ -407,4 +407,37 @@ defmodule Molt.CompactTest do
       refute Enum.any?(Enum.flat_map(Molt.Model.Anthropic.to_wire(view2)["messages"], & &1["content"]), &(&1["thinking"] in ["old", "new"]))
     end
   end
+  describe "a crash in a compaction" do
+    test "/compact with a broken setting is recorded as a failed skip and the loop carries on" do
+      log = T.log()
+      T.message(log, "first " <> big(400))
+      T.await(log, &(length(T.texts(&1)) == 1))
+
+      # A nil setting makes `plan` crash (nil * 4), as it once did for real.
+      with_settings([compact_keep_tokens: nil], fn ->
+        Molt.Console.handle_line("/compact", log)
+        assert %{"type" => "compact_skipped", "body" => %{"reason" => reason, "failed" => true, "requests" => [_]}} = wait(log)
+        assert reason =~ "compaction crashed"
+        refute Molt.Compact.requested?(Molt.Log.read(log))
+
+        T.message(log, "second")
+        events = T.await(log, &(length(T.texts(&1)) == 2 && &1))
+        assert length(compactions(events)) == 1
+        refute Enum.any?(events, &(&1["type"] == "error"))
+      end)
+    end
+
+    test "size trigger: a crash does not kill the turn and is not retried on every step" do
+      log = T.log()
+
+      with_settings([fake_usage: true, compact_at_tokens: 300, compact_keep_tokens: nil], fn ->
+        T.message(log, "first")
+        T.await(log, &(length(T.texts(&1)) == 1))
+        T.message(log, "eval: \"mid-turn\" # " <> big(2_000))
+        events = T.await(log, fn events -> "done: => \"mid-turn\"" in T.texts(events) && events end)
+        assert [%{"type" => "compact_skipped", "body" => %{"failed" => true, "trigger" => "size", "reason" => "compaction crashed" <> _}}] = compactions(events)
+        refute Enum.any?(events, &(&1["type"] == "error"))
+      end)
+    end
+  end
 end
