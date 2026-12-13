@@ -106,6 +106,6 @@ outside processes.
 kernel/     frozen: run.sh, gateway, sandbox, watchdog, smoke test, invariants.
 lib/molt/   the body: everything the agent can rewrite.
 priv/       the system prompt.
-NOTEBOOK.md the agent's own notes, loaded into every prompt.
+NOTEBOOK.md the agent's own notes, which it reads at the start of a conversation.
 test/       unit, acceptance and sandbox tests.
 ```
