@@ -18,6 +18,12 @@ defmodule Molt.Log do
   @doc "Returns every event in a log, oldest first."
   def read(log) when is_binary(log), do: GenServer.call(__MODULE__, {:read, log}, 30_000)
 
+  @doc """
+  Reads a log straight from its file, without going through the node's log
+  process. For a separate process, such as the canary, that only needs to look.
+  """
+  def read_from_disk(log) when is_binary(log), do: read_file(path(log))
+
   @doc "Returns the ids of all logs."
   def logs, do: GenServer.call(__MODULE__, :logs, 30_000)
 

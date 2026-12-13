@@ -69,6 +69,20 @@ defmodule Molt.EvalTest do
     assert output =~ "warning: variable \"unused\" is unused"
   end
 
+  test "code can see which turn it is running in" do
+    assert %{"ok" => true, "value" => value} = Molt.Eval.run("Process.get(:molt_turn)", turn: %{log: "a-log", eval_id: "e1"})
+    assert value =~ ~s(log: "a-log") and value =~ ~s(eval_id: "e1")
+    assert %{"value" => "nil"} = Molt.Eval.run("Process.get(:molt_turn)")
+  end
+
+  test "an eval that promotes ends there, and says so in place of a result" do
+    assert Molt.Eval.run(~s|IO.puts("before"); exit({:molt_exec, "abc123"}); IO.puts("after")|) == %{"exec" => "abc123"}
+  end
+
+  test "any other exit is still an error" do
+    assert %{"ok" => false, "error" => "** (exit) {:something_else, 1}" <> _} = Molt.Eval.run("exit({:something_else, 1})")
+  end
+
   test "render shows output, then the value or the error" do
     assert Molt.Eval.render(%{"ok" => true, "output" => "", "value" => "42"}) == "=> 42"
     assert Molt.Eval.render(%{"ok" => true, "output" => "a", "value" => "1"}) == "a\n=> 1"

@@ -1,5 +1,5 @@
 defmodule Molt.Health do
-  @moduledoc "Self-checks: a cheap one for the heartbeat and a full one run after every promotion."
+  @moduledoc "Self-checks: one for the heartbeat and one run in the live node after every promotion."
 
   @core [Molt.Log, Molt.Budget, Molt.Promoter, Molt.LoopSup, Molt.Tasks]
 
@@ -11,19 +11,13 @@ defmodule Molt.Health do
   end
 
   @doc """
-  The full check: the core is alive, eval works, the model backend answers, and
-  it accepts the most recent real conversation.
-
-  The last part matters because a change to the model client, or to anything
-  that feeds the prompt, can leave the API reachable and still make every
-  existing conversation fail. If that happened unnoticed, the agent could no
-  longer think, and so could not fix it.
+  The check run in the live node right after new code is loaded: the core is
+  alive and eval works. Whether the model accepts the conversation was already
+  settled by the canary, before anything was loaded.
   """
   def check do
     with true <- alive?() || {:error, :core_not_alive},
-         %{"ok" => true, "value" => "2"} <- Molt.Eval.run("1 + 1", timeout: 10_000),
-         :ok <- Molt.Model.ping(),
-         :ok <- replay() do
+         %{"ok" => true, "value" => "2"} <- Molt.Eval.run("1 + 1", timeout: 10_000) do
       :ok
     else
       {:error, reason} -> {:error, reason}
@@ -31,21 +25,5 @@ defmodule Molt.Health do
     end
   catch
     kind, reason -> {:error, {kind, reason}}
-  end
-
-  defp replay do
-    conversations =
-      for log <- Molt.Log.logs(), events = Molt.Log.read(log), Enum.any?(events, &(&1["type"] == "assistant")), do: {log, events}
-
-    case Enum.max_by(conversations, fn {_log, events} -> List.last(events)["ts"] end, fn -> nil end) do
-      nil ->
-        :ok
-
-      {log, events} ->
-        case Molt.Model.probe(Molt.Context.build(log, events)) do
-          :ok -> :ok
-          {:error, reason} -> {:error, {:conversation_no_longer_accepted, log, reason}}
-        end
-    end
   end
 end

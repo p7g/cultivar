@@ -39,14 +39,6 @@ defmodule Molt.Model.Anthropic do
     end
   end
 
-  @impl true
-  def probe(view) do
-    case view |> to_wire() |> Map.put("max_tokens", 16) |> send_messages() do
-      {:ok, _} -> :ok
-      error -> error
-    end
-  end
-
   # The API ties each reasoning block to the conversation it was made in, and
   # rejects the whole request if one no longer fits. `wire_message/2` drops the
   # blocks it knows are stale. This is the fallback for any it did not know
@@ -60,17 +52,6 @@ defmodule Molt.Model.Anthropic do
 
       other ->
         other
-    end
-  end
-
-  @impl true
-  def ping do
-    view = %{system: "Reply with the single word ok.", messages: [%{role: "user", text: "ping"}]}
-    body = %{"model" => Molt.Config.get(:model_id), "max_tokens" => 16, "system" => view.system, "messages" => [%{"role" => "user", "content" => [text_block("ping")]}]}
-
-    case post("/v1/messages", body) do
-      {:ok, _} -> :ok
-      error -> error
     end
   end
 

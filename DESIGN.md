@@ -60,6 +60,7 @@ not "repair in place".
 | `Molt.Model` | One function that calls a model. `Anthropic` and `Fake` backends. |
 | `Molt.Eval` | Runs code in a separate process with a timeout and a heap limit. |
 | `Molt.Promoter` | The only path by which the source changes. Serialised. |
+| `Molt.Canary` | Run in a fresh VM on new code: makes the promoting conversation's next model call. |
 | `Molt.Reload` | Compiles out of process, then swaps the changed modules into the running node in one atomic step. |
 | `Molt.Sh` | Runs external commands with a time limit. |
 | `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
@@ -136,7 +137,8 @@ Event types in use:
 | --- | --- | --- |
 | `message` | Text from a person or another source. | yes |
 | `event` | A structured outside event. | yes |
-| `assistant` | A model reply: text plus zero or more eval requests. Records `seen`, the last event id it had read. | no |
+| `assistant` | A model reply: text plus zero or more eval requests. Records `seen`, the last event id it had read. `deferred` marks a reply the canary obtained, whose evals nobody has started. | no |
+| `evals_started` | The loop has begun running a deferred reply's evals. Written first, so a crash never runs them twice. | no |
 | `eval_result` | The result of one eval. | no |
 | `code_changed` | The promoter changed the source. Appended to every log. | no |
 | `cancel` | Stop the running turn. | handled directly |
@@ -169,19 +171,64 @@ promotion.
 2. The loop edits files in the worktree and can run `Molt.Promoter.test/1`,
    which runs the test suite in a fresh VM. Hot-loaded code is global to a node,
    so a change cannot be tried in the live one.
-3. `Molt.Promoter.promote/2` is serialised through one process. It:
+3. `Molt.Promoter.promote/2` is serialised through one process. Before anything
+   in the live node changes, it:
    - commits the worktree;
    - refuses if the branch is not based on the current HEAD (the caller rebases
      and retries);
    - refuses if the diff touches the kernel;
    - runs the frozen smoke test and the test suite against the worktree, each in
      a fresh VM;
-   - fast-forwards the main checkout, compiles it in a separate process, swaps
-     the modules whose compiled code changed into the running node in one atomic
-     step, and runs a live health check, which includes a real model call when a
-     real backend is configured;
-   - on success moves the `last-good` tag and appends `code_changed` to every
-     log; on failure resets to the previous commit and reloads.
+   - runs the canary, described below.
+4. Only then does it fast-forward the main checkout, compile it in a separate
+   process, swap the modules whose compiled code changed into the running node
+   in one atomic step, and run a short health check there. If that fails it
+   resets to the previous commit and reloads. Otherwise it moves the `last-good`
+   tag and appends `code_changed` to every log.
+
+### The canary
+
+The tests use a scripted model. They cannot tell whether the real API will
+still accept the real conversation, and that is the one thing the agent needs
+in order to fix anything else. The first promotion that changed the system
+prompt showed this: it passed every test and then every call in its own
+conversation failed, so the agent could no longer think.
+
+So the last check is a fresh VM on the new code that reads the promoting
+conversation, shows the model "the promotion succeeded" as the result of the
+eval that asked for it, and makes the model call the turn would make next
+(`Molt.Canary`). The call is the real one. Its reply is not thrown away: on
+success the promoter writes the result and the reply into the log.
+
+### Promote behaves like exec
+
+From inside a turn, a failed promotion returns `{:error, reason}` to the eval
+that called it, with nothing loaded and nothing to roll back. A successful one
+does not return. The eval ends at the promote call, and the turn continues on
+the new code from the reply the canary obtained. If that reply asked for evals,
+they are marked `deferred` so the loop knows nobody has started them.
+
+This puts each outcome where it can be trusted. Failure is only ever handled by
+the old code, which is known to work. Success is only ever seen by the new code.
+The decision between them is made by the old code waiting on a process's exit
+status, never by the code under test. And an eval cannot continue past a
+promotion, so it can never find itself running in a module that has been
+replaced underneath it.
+
+### What the canary does not cover
+
+It proves one path: the new code can carry on this conversation with the real
+model. Other conversations, rarely used paths and features are covered only
+where they have tests. The aim is not to verify everything but to verify what
+is needed to fix everything else: if the agent can still think, run code,
+promote and hear from the owner, any other breakage is one commit away from
+being reverted.
+
+To shorten the time before such breakage is noticed, a turn that ends in an
+error within half an hour of a promotion is reported to the conversation that
+made the change, once per failing conversation and commit.
+
+### Hot loading
 
 Source files in git are always the truth. The compiled code in the node is a
 cache of them.
@@ -191,6 +238,10 @@ being replaced. An earlier version recompiled inside the node, which removes a
 module before redefining it; a turn that restarted in that window found the
 module missing and crashed. Only modules whose compiled code actually changed
 are reloaded, so a process waiting inside an unchanged module is not disturbed.
+
+Hot loading is an optimisation here, not a safety feature. Everything that
+decides whether a change is safe happens in fresh processes before it. What hot
+loading buys is that other conversations are not interrupted by a promotion.
 
 ## Security
 
@@ -287,10 +338,15 @@ Of the body:
   it was interrupted and that its effects are unknown.
 - A subprocess that outlives its timeout is abandoned, not killed.
 - The BEAM keeps one previous version of a module. Replacing a module a second
-  time kills any process still running the oldest version. Loops re-enter their
-  code through fully qualified calls on every step, and a killed turn is rebuilt
-  from the log, but an eval that promotes twice and replaces a module it is
-  running in will be cut off. The rule for the agent is one promotion per eval.
+  time kills any process still running the oldest version. A promoting eval
+  ends at the promotion, so it is never caught by this, but a turn in another
+  conversation that sits through two promotions of a module it is running in
+  will be killed and rebuilt from the log.
+- During a promotion, other conversations run on the new code from the moment
+  it is loaded. It has passed the tests and the canary by then, but only the
+  promoting conversation has been checked against the real model.
+- A promotion made outside a turn, or from a process an eval started, has no
+  conversation to check, so it gets no canary.
 - The view puts events in the order the model experienced them, using `seen`,
   not in log order. Anything that reads a log for display should do the same.
 

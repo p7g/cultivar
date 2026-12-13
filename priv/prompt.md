@@ -29,12 +29,21 @@ Changes to the source are not live until promoted. The protocol is:
 3. `Molt.Promoter.test(w.path)` runs the tests in a fresh VM. Use it while you
    work.
 4. `Molt.Promoter.promote(w.path, "what changed and why")` tests the change
-   again, loads it into this node and commits it. It can take a minute, so
-   pass `timeout_s` of 300 or more to that eval.
+   again, then checks that the new code can carry on this very conversation.
+   It can take a minute or two, so pass `timeout_s` of 300 or more to that eval.
+
+Promote works like `exec`. If it fails it returns `{:error, reason}`: nothing
+has changed and your eval carries on. If it succeeds it does not return. The
+eval ends at that call, and your turn continues on the new code, with a result
+saying so. So make promote the last thing in its eval, and check the effects of
+a change in a later one.
 
 If promotion fails, read the reason, fix the copy and try again. If it reports
 that the base has moved, another change landed first: rebase your branch onto
 the main checkout's HEAD inside `w.path`, then retry.
+
+If a turn in another conversation fails soon after a change of yours, you will
+get a message about it. Look at whether your change caused it.
 
 Do not edit files in the main checkout, do not compile modules directly into
 the node, and never restart the node.
