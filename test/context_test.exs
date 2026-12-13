@@ -78,7 +78,8 @@ defmodule Molt.ContextTest do
     assert system =~ "Source changes go through `Molt.Promoter` only"
     assert system =~ "# Notebook"
     assert system =~ "- Molt.Log: Append-only event logs, one JSON-lines file per log id.\n"
-    assert system =~ "- Molt.Console: A plain-text console on a localhost TCP port: the first interface, and the one to fall back on.\n"
+    assert system =~ "- Molt.Console: A plain-text console: the first interface, and the one to fall back on.\n"
+    assert length(String.split(system, "# Invariants")) == 2
     assert system =~ "- log: some-log"
     assert system =~ "- tainted: false"
   end

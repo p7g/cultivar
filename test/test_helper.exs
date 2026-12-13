@@ -4,6 +4,8 @@ data = Path.join(System.tmp_dir!(), "molt-test-#{System.pid()}-#{System.unique_i
 Application.put_env(:molt, :data_dir, data)
 Application.put_env(:molt, :backend, "fake")
 Application.put_env(:molt, :console_port, 0)
+Application.put_env(:molt, :console_socket, nil)
+Application.put_env(:molt, :api_socket, nil)
 Application.put_env(:molt, :root, File.cwd!())
 {:ok, _} = Application.ensure_all_started(:molt)
 
@@ -51,4 +53,4 @@ ExUnit.after_suite(fn _ ->
   Application.stop(:molt)
   File.rm_rf!(data)
 end)
-ExUnit.start(exclude: [:acceptance], capture_log: true)
+ExUnit.start(exclude: [:acceptance, :sandbox], capture_log: true)

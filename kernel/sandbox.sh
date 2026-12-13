@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# The sandbox. Kernel file: the promoter refuses changes to it.
+#
+# Runs a command the way the node is allowed to run: inside a container made
+# with bubblewrap. Everything the node starts (evals, shell commands, the fresh
+# VMs the promoter uses) inherits it. Inside:
+#
+#   - no network at all. The only ways across the boundary are two socket
+#     files: the gateway's (for model calls) and the console's.
+#   - no view of other processes, so nothing outside can be signalled or read.
+#   - the checkout is writable, except kernel/, mix.exs, mix.lock and deps/,
+#     which are read-only. That makes the kernel boundary real, not a convention.
+#   - no home directory and no gateway state, so no keys or other secrets.
+#     Only system directories and the toolchain are visible, read-only.
+#   - a clean environment: only PATH, the locale and MOLT_* settings get in.
+#
+# Usage: kernel/sandbox.sh COMMAND [ARGS...]
+#
+# Environment:
+#   MOLT_SANDBOX      "on" (default) or "off". There is no silent fallback: if
+#                     bubblewrap is missing and this is not "off", nothing runs.
+#   MOLT_SANDBOX_RO   extra directories to show read-only, separated by ":".
+#                     Needed when the toolchain lives under your home directory
+#                     through shims (asdf, mise): for example "$HOME/.asdf".
+#   MOLT_API_SOCKET   the gateway's socket file on the host, if there is one.
+
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export MOLT_ROOT="$ROOT"
+export MOLT_DATA="${MOLT_DATA:-$ROOT/data}"
+mkdir -p "$MOLT_DATA"
+
+if [ "${MOLT_SANDBOX:-on}" = "off" ]; then
+  exec "$@"
+fi
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  echo "sandbox: bubblewrap (bwrap) is not installed, so the node will not be started." >&2
+  echo "sandbox: install it, or set MOLT_SANDBOX=off to run with no sandbox at all." >&2
+  exit 1
+fi
+
+# Every capability is dropped. This matters most when the sandbox is started by
+# root, which would otherwise keep them all and could simply remount the
+# read-only parts writable.
+args=(--die-with-parent --new-session --unshare-user --disable-userns --unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --cap-drop ALL --hostname molt)
+
+# System directories, read-only. Nothing else from the host is visible unless listed below.
+for dir in /usr /bin /sbin /lib /lib32 /lib64 /libx32 /etc /opt /nix; do
+  if [ -L "$dir" ]; then
+    args+=(--symlink "$(readlink "$dir")" "$dir")
+  elif [ -d "$dir" ]; then
+    args+=(--ro-bind "$dir" "$dir")
+  fi
+done
+
+# Secrets that live in /etc.
+for file in /etc/shadow /etc/gshadow /etc/sudoers; do
+  [ -f "$file" ] && args+=(--ro-bind /dev/null "$file")
+done
+for dir in /etc/ssl/private /etc/sudoers.d /etc/ssh; do
+  [ -d "$dir" ] && args+=(--tmpfs "$dir")
+done
+
+args+=(--dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs /var)
+
+# The toolchain, wherever it is installed.
+shown() { case "$1" in /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib* | /etc | /etc/* | /opt | /opt/* | /nix | /nix/* | / | "") return 0 ;; esac; return 1; }
+for tool in erl elixir mix git; do
+  path="$(command -v "$tool")" || { echo "sandbox: $tool is not on PATH" >&2; exit 1; }
+  real="$(readlink -f "$path")"
+  for dir in "$(dirname "$path")" "$(dirname "$(dirname "$real")")"; do
+    shown "$dir" || args+=(--ro-bind "$dir" "$dir")
+  done
+done
+
+IFS=':' read -r -a extra <<<"${MOLT_SANDBOX_RO:-}"
+for dir in "${extra[@]}"; do
+  [ -n "$dir" ] && [ -e "$dir" ] && args+=(--ro-bind "$dir" "$dir")
+done
+
+# The checkout: writable, with the kernel read-only on top.
+args+=(--bind "$ROOT" "$ROOT")
+case "$MOLT_DATA/" in "$ROOT"/*) ;; *) args+=(--bind "$MOLT_DATA" "$MOLT_DATA") ;; esac
+for item in kernel mix.exs mix.lock deps; do
+  [ -e "$ROOT/$item" ] && args+=(--ro-bind "$ROOT/$item" "$ROOT/$item")
+done
+
+# The environment: nothing is inherited except what is named here.
+mkdir -p "$MOLT_DATA/home"
+args+=(--clearenv --setenv PATH "$PATH" --setenv HOME "$MOLT_DATA/home" --setenv LANG "${LANG:-C.UTF-8}" --setenv LC_ALL "${LC_ALL:-C.UTF-8}")
+for name in TERM MIX_ENV ELIXIR_ERL_OPTIONS; do
+  [ -n "${!name:-}" ] && args+=(--setenv "$name" "${!name}")
+done
+for name in $(compgen -e MOLT_); do
+  case "$name" in MOLT_STATE | MOLT_GATEWAY_* | MOLT_SANDBOX* | MOLT_API_SOCKET) ;; *) args+=(--setenv "$name" "${!name}") ;; esac
+done
+
+# The gateway's socket, shown at a fixed place inside.
+if [ -n "${MOLT_API_SOCKET:-}" ]; then
+  args+=(--ro-bind "$(dirname "$MOLT_API_SOCKET")" /run/molt --setenv MOLT_API_SOCKET "/run/molt/$(basename "$MOLT_API_SOCKET")")
+fi
+
+exec bwrap "${args[@]}" --chdir "$ROOT" -- "$@"

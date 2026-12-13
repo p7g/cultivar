@@ -15,7 +15,7 @@ defmodule Molt.Context do
 
     [
       read(root, "priv/prompt.md"),
-      "# Invariants\n\n" <> read(root, "kernel/INVARIANTS.md"),
+      read(root, "kernel/INVARIANTS.md"),
       read(root, "NOTEBOOK.md"),
       "# System map\n\nGenerated from the running node.\n\n" <> system_map(),
       "# This loop\n\n- log: #{log}\n- root: #{root}\n- tainted: #{Molt.Trust.tainted?(events)}" <>

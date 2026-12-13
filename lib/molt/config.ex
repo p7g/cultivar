@@ -18,8 +18,11 @@ defmodule Molt.Config do
   defp default(:model_id), do: System.get_env("MOLT_MODEL_ID") || "claude-sonnet-5-5"
   defp default(:api_base), do: System.get_env("MOLT_API_BASE") || "https://api.anthropic.com"
   defp default(:api_key), do: System.get_env("ANTHROPIC_API_KEY")
-  # 0 turns the console off.
+  # The gateway's socket file. When set, model calls go there and no key is ever sent.
+  defp default(:api_socket), do: System.get_env("MOLT_API_SOCKET")
+  # The console listens on a localhost port (0 turns that off) and, if set, on a socket file.
   defp default(:console_port), do: int("MOLT_CONSOLE_PORT", 4040)
+  defp default(:console_socket), do: System.get_env("MOLT_CONSOLE_SOCKET")
   defp default(:heartbeat_ms), do: int("MOLT_HEARTBEAT_MS", 5_000)
   defp default(:max_calls_per_hour), do: int("MOLT_MAX_CALLS_PER_HOUR", 200)
   defp default(:max_steps_per_turn), do: int("MOLT_MAX_STEPS_PER_TURN", 50)

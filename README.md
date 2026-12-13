@@ -3,71 +3,109 @@
 An agent harness that can modify its own source while it runs, built on Elixir
 and the BEAM. See [DESIGN.md](DESIGN.md) for the reasoning.
 
-This is the embryo: the smallest version that can change itself and recover
-when a change is bad. It has one tool (eval), one interface (a plain-text
-console), no dependencies, and a watchdog outside the node.
+It has one tool (eval), one interface (a plain-text console) and no
+dependencies. Around it sits a small kernel the agent cannot change: a gateway
+that holds the API key, a sandbox the node runs in, and a watchdog that
+restarts it from the last good commit.
 
 ## Requirements
 
-Elixir 1.18 or later, Erlang/OTP 25 or later, git, and a POSIX shell.
+- Elixir 1.18 or later, Erlang/OTP 25 or later, git, bash.
+- For the sandbox: Linux with [bubblewrap](https://github.com/containers/bubblewrap)
+  (`bwrap`). Some distributions restrict the unprivileged user namespaces it
+  relies on; if `bwrap` fails with a permission error, that is the place to look.
 
 ## Run it
 
 ```sh
-export ANTHROPIC_API_KEY=...     # or MOLT_BACKEND=fake to try it with no model
-kernel/watchdog.sh
+mkdir -p ~/.molt && chmod 700 ~/.molt
+printf '%s' 'your-api-key' > ~/.molt/anthropic_key && chmod 600 ~/.molt/anthropic_key
+kernel/run.sh
 ```
 
-The watchdog starts the node and keeps it alive. In another terminal:
+That starts the gateway, then the watchdog, which runs the node inside the
+sandbox. In another terminal:
 
 ```sh
-nc 127.0.0.1 4040
+nc -U data/console.sock
 ```
 
-Type a message. `/cancel` stops the current turn. With `MOLT_BACKEND=fake` the
-"model" is a script: `eval: 1 + 1` runs code, anything else is echoed.
+Type a message. `/cancel` stops the current turn.
 
-State lives in `data/` (logs, worktrees, heartbeat, `node.log`,
-`watchdog.log`). Delete it to start over.
+Without a sandbox (macOS, or Linux without bubblewrap):
+
+```sh
+MOLT_SANDBOX=off kernel/run.sh
+```
+
+There is no silent fallback. If bubblewrap is missing and you have not said
+`off`, the node is not started. Without the sandbox, the key is still kept out
+of the node's environment, but nothing stops the node from reading the key file
+or using the network.
+
+To try it with no model and no key: `MOLT_BACKEND=fake kernel/run.sh`. The
+"model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
+
+## Where things live
+
+| Place | What | Who can touch it |
+| --- | --- | --- |
+| `~/.molt/` | the key, budget counters, usage log, gateway log | you and the gateway |
+| `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
+| `kernel/`, `mix.exs` | gateway, sandbox, watchdog, smoke test, invariants | you; read-only to the node |
+| everything else | the body: `lib/`, `priv/`, `test/`, `NOTEBOOK.md` | the node, through the promoter |
+
+**The live checkout belongs to the node, including its git history.** Don't run
+`git` or `mix` in it from outside the sandbox: a compromised node could have
+left hooks or code for those tools to run as you. Use
+`kernel/sandbox.sh git log` and the like, or fetch from it into another clone.
 
 ## Settings
+
+For the node (passed into the sandbox):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MOLT_BACKEND` | `anthropic` | `anthropic` or `fake` |
 | `MOLT_MODEL_ID` | `claude-sonnet-5-5` | model to call |
-| `ANTHROPIC_API_KEY` | unset | sent as `x-api-key` when set |
-| `MOLT_API_BASE` | `https://api.anthropic.com` | where to send model calls |
-| `MOLT_CONSOLE_PORT` | `4040` | console port on localhost; `0` turns it off |
-| `MOLT_DATA` | `<root>/data` | data directory |
-| `MOLT_MAX_CALLS_PER_HOUR` | `200` | model-call budget |
+| `MOLT_DATA` | `<checkout>/data` | data directory |
 | `MOLT_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
 | `MOLT_EVAL_TIMEOUT_MS` | `300000` | default time limit for an eval |
 | `MOLT_EVAL_MAX_HEAP_MB` | `512` | memory limit for an eval |
 
+For the kernel (never passed to the node):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MOLT_STATE` | `~/.molt` | the gateway's directory; must be outside the checkout |
+| `ANTHROPIC_API_KEY` | unset | the key, if not in `$MOLT_STATE/anthropic_key` |
+| `MOLT_GATEWAY_CALLS_PER_HOUR` | `200` | model calls allowed per hour |
+| `MOLT_GATEWAY_TOKENS_PER_DAY` | no limit | input plus output tokens allowed per day |
+| `MOLT_GATEWAY_MODELS` | any | comma-separated model ids the node may use |
+| `MOLT_SANDBOX` | `on` | `on` or `off` |
+| `MOLT_SANDBOX_RO` | none | extra read-only directories, `:`-separated; needed if your Elixir comes from shims under your home directory, e.g. `$HOME/.asdf` |
+
 ## Tests
 
 ```sh
-mix test                      # unit tests, about two seconds
-mix test --only acceptance    # a live node under the watchdog, about two minutes
+mix test                      # unit tests and the gateway, about ten seconds
+mix test --only acceptance    # a live node under the watchdog, a few minutes
+mix test --only sandbox       # the full system, sandboxed, trying to get out (Linux)
 ```
 
-The acceptance test copies the project to a scratch directory, starts a real
-node there under the real watchdog, and has it ship changes to itself, refuse
-bad ones, and get recovered after a freeze and after a bad commit.
+The acceptance run copies the project to a scratch directory, starts a real
+node there, and has it ship changes to itself, refuse bad ones, and get
+recovered after a freeze and after a bad commit. The sandbox run starts
+everything through `kernel/run.sh` and then, from inside the node, tries to
+read the key, reach the network, change the kernel, regain privileges and see
+outside processes.
 
 ## Layout
 
 ```
-kernel/     frozen: watchdog, smoke test, invariants. The agent cannot change these.
+kernel/     frozen: run.sh, gateway, sandbox, watchdog, smoke test, invariants.
 lib/molt/   the body: everything the agent can rewrite.
 priv/       the system prompt.
 NOTEBOOK.md the agent's own notes, loaded into every prompt.
-test/       unit and acceptance tests.
+test/       unit, acceptance and sandbox tests.
 ```
-
-## Status
-
-Tested against a scripted model and against a local stand-in for the Anthropic
-API. It has not yet been run against the real API. Secrets still live in the
-node's environment; moving them out is the next step in DESIGN.md.

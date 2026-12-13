@@ -11,6 +11,8 @@ data = Path.join(System.tmp_dir!(), "molt-smoke-#{System.pid()}-#{System.unique_
 Application.put_env(:molt, :data_dir, data)
 Application.put_env(:molt, :backend, "fake")
 Application.put_env(:molt, :console_port, 0)
+Application.put_env(:molt, :console_socket, nil)
+Application.put_env(:molt, :api_socket, nil)
 Application.put_env(:molt, :heartbeat_ms, 100)
 
 defmodule Smoke do

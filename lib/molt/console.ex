@@ -1,7 +1,11 @@
 defmodule Molt.Console do
   @moduledoc """
-  A plain-text console on a localhost TCP port: the first interface, and the one
-  to fall back on. Connect with `nc 127.0.0.1 4040`.
+  A plain-text console: the first interface, and the one to fall back on.
+
+  It listens on a socket file when `:console_socket` is set (connect with
+  `nc -U data/console.sock`) and on a localhost TCP port when `:console_port`
+  is not 0 (connect with `nc 127.0.0.1 4040`). The socket file is the safer of
+  the two: only the user who owns it can connect.
 
   Each line you send becomes a message in the `console` log. `/cancel` stops the
   running turn. Everything that happens in that log is printed back.
@@ -62,20 +66,47 @@ defmodule Molt.Console do
 
   @impl true
   def init(_) do
-    case Molt.Config.get(:console_port) do
-      0 ->
+    options = [:binary, packet: :line, active: false]
+
+    tcp =
+      case Molt.Config.get(:console_port) do
+        0 -> []
+        port -> [:gen_tcp.listen(port, options ++ [reuseaddr: true, ip: {127, 0, 0, 1}])]
+      end
+
+    unix =
+      case Molt.Config.get(:console_socket) do
+        nil ->
+          []
+
+        path ->
+          File.mkdir_p!(Path.dirname(path))
+          File.rm(path)
+          listening = :gen_tcp.listen(0, options ++ [ifaddr: {:local, path}])
+          File.chmod(path, 0o600)
+          [listening]
+      end
+
+    attempts = tcp ++ unix
+    listeners = for {:ok, listener} <- attempts, do: listener
+
+    cond do
+      attempts == [] ->
         :ignore
 
-      port ->
-        {:ok, listener} = :gen_tcp.listen(port, [:binary, packet: :line, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
-        send(self(), :accept)
-        {:ok, listener}
+      length(listeners) < length(attempts) ->
+        {:stop, {:console_could_not_listen, attempts}}
+
+      true ->
+        Enum.each(listeners, &send(self(), {:accept, &1}))
+        {:ok, listeners}
     end
   end
 
+  # One listener at a time, with a short wait, so several listeners share this process.
   @impl true
-  def handle_info(:accept, listener) do
-    case :gen_tcp.accept(listener, 1_000) do
+  def handle_info({:accept, listener}, listeners) do
+    case :gen_tcp.accept(listener, 200) do
       {:ok, socket} ->
         {:ok, pid} = Task.Supervisor.start_child(Molt.Tasks, Molt.Console, :serve, [socket])
         :gen_tcp.controlling_process(socket, pid)
@@ -85,8 +116,8 @@ defmodule Molt.Console do
         :ok
     end
 
-    send(self(), :accept)
-    {:noreply, listener}
+    send(self(), {:accept, listener})
+    {:noreply, listeners}
   end
 
   @doc false

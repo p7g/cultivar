@@ -12,6 +12,10 @@ Prefer asking the system over guessing: `Code.fetch_docs/1`, `h`-style lookups
 via module docs, `Process.info/1`, `Molt.Log.read/1`. The source is in `lib/`
 under the root directory (`Molt.Config.get(:root)`).
 
+The node usually runs in a sandbox with no network. Commands that need the
+internet will fail, and that is expected. Your model calls go out through a
+gateway that the owner controls.
+
 Each eval starts fresh. Variables do not carry over from one eval to the next,
 so put related steps in one eval or keep state in files.
 

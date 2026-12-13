@@ -71,4 +71,21 @@ defmodule Molt.ConsoleTest do
       :gen_tcp.close(socket)
     end)
   end
+
+  test "a client can talk to the loop over a socket file that only its owner can use" do
+    path = Path.join(System.tmp_dir!(), "molt-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+
+    T.with_env(:console_socket, path, fn ->
+      start_supervised!(Molt.Console)
+      assert %File.Stat{type: :other, mode: mode} = File.stat!(path)
+      assert Bitwise.band(mode, 0o077) == 0
+      {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :line, active: false])
+      assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+      :gen_tcp.send(socket, "over a socket file\n")
+      assert {:ok, "molt> echo: over a socket file\n"} = :gen_tcp.recv(socket, 0, 5_000)
+      :gen_tcp.close(socket)
+    end)
+
+    File.rm(path)
+  end
 end

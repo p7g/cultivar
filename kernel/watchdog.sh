@@ -7,7 +7,12 @@
 # not the commit tagged `last-good`, it first puts the source back to that
 # commit, keeping the rejected commit under a tag so nothing is lost.
 #
+# The node, and every git command run here on its checkout, goes through
+# kernel/sandbox.sh. The watchdog itself stays outside, where the node cannot
+# see or signal it.
+#
 # Usage: kernel/watchdog.sh          (from anywhere; Ctrl-C stops the node too)
+#        kernel/run.sh starts this together with the gateway.
 #
 # Environment:
 #   MOLT_DATA               data directory            (default: <root>/data)
@@ -24,7 +29,9 @@ STALE="${MOLT_WATCHDOG_STALE_S:-30}"
 GRACE="${MOLT_WATCHDOG_GRACE_S:-180}"
 POLL="${MOLT_WATCHDOG_POLL_S:-2}"
 HEARTBEAT="$MOLT_DATA/heartbeat"
+IN="$ROOT/kernel/sandbox.sh"
 NODE=""
+TAGGED=""
 STARTED=0
 FAILS=0
 
@@ -35,12 +42,15 @@ say() { echo "[watchdog $(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$MOLT_DATA/w
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 
+# The checkout is the node's to write, so git only ever touches it from inside the sandbox.
+git() { "$IN" git "$@"; }
+
 # A sleep that a signal can interrupt, so stopping the watchdog never has to wait one out.
 nap() { sleep "$1" & wait $!; }
 
 start() {
   rm -f "$HEARTBEAT"
-  mix run --no-halt >>"$MOLT_DATA/node.log" 2>&1 &
+  "$IN" mix run --no-halt >>"$MOLT_DATA/node.log" 2>&1 &
   NODE=$!
   echo "$NODE" >"$MOLT_DATA/node.pid"
   STARTED=$(date +%s)
@@ -85,8 +95,10 @@ fail() {
 
 healthy() {
   FAILS=0
+  [ -n "$TAGGED" ] && return 0
   # The first healthy run of a fresh checkout defines last-good.
   git rev-parse -q --verify refs/tags/last-good >/dev/null || { git tag last-good HEAD && say "tagged $(git rev-parse --short HEAD) as last-good"; }
+  TAGGED=1
 }
 
 trap 'say "stopping"; stop; exit 0' INT TERM
