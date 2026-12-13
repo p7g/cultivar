@@ -35,6 +35,62 @@ defmodule Molt.GatewayTest do
     assert [%{"status" => 200, "model" => "m", "input_tokens" => 100, "output_tokens" => 20, "cache_creation_input_tokens" => 30, "cache_read_input_tokens" => 50}, _] = usage
   end
 
+  describe "the OpenAI-style provider" do
+    @openai_key "sk-openai-style-key-held-by-the-gateway"
+    @reply %{
+      "choices" => [%{"message" => %{"role" => "assistant", "content" => "hi"}, "finish_reason" => "stop"}],
+      "usage" => %{"prompt_tokens" => 100, "completion_tokens" => 20, "total_tokens" => 120, "prompt_tokens_details" => %{"cached_tokens" => 60}}
+    }
+
+    test "gets its own key, as a bearer token, on the chat completions path", ctx do
+      upstream = upstream(200, @reply)
+      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", @openai_key}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream <> "/base"}])
+
+      assert {200, %{"choices" => [%{"message" => %{"content" => "hi"}}]}} = post(ctx.socket, "/chat/completions", %{"model" => "some-model", "messages" => []})
+      assert_receive {:upstream, head, %{"model" => "some-model"}}
+      assert head =~ "POST /base/chat/completions"
+      assert head =~ ~r/authorization: Bearer #{@openai_key}/i
+      refute head =~ ~r/x-api-key/i
+      refute head =~ @key
+    end
+
+    test "has its usage counted under the same names, with cached tokens told apart", ctx do
+      upstream = upstream(200, @reply)
+      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", @openai_key}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      assert {200, _} = post(ctx.socket, "/chat/completions", %{"model" => "m"})
+
+      assert {200, %{"calls_this_hour" => 1, "tokens_today" => 120}} = get(ctx.socket, "/budget")
+      [entry] = Path.join(ctx.state, "usage.jsonl") |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      assert %{"provider" => "openai", "model" => "m", "input_tokens" => 40, "cache_read_input_tokens" => 60, "output_tokens" => 20} = entry
+    end
+
+    test "is refused when the gateway holds no key for it, and the other provider still works", ctx do
+      start_gateway(ctx, upstream(200, %{"content" => []}))
+      assert {503, %{"error" => %{"message" => "the gateway has no key for openai calls"}}} = post(ctx.socket, "/chat/completions", %{"model" => "m"})
+      assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
+    end
+
+    test "is enough on its own: the gateway starts with only that key", ctx do
+      File.rm!(Path.join(ctx.state, "anthropic_key"))
+      File.write!(Path.join(ctx.state, "openai_key"), @openai_key)
+      upstream = upstream(200, @reply)
+      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+
+      assert {200, _} = post(ctx.socket, "/chat/completions", %{"model" => "m"})
+      assert_receive {:upstream, head, _}
+      assert head =~ ~r/authorization: Bearer #{@openai_key}/i
+      assert {503, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
+    end
+
+    test "refuses credentials from the node, and streamed replies", ctx do
+      upstream = upstream(200, @reply)
+      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", @openai_key}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      assert {400, _} = post(ctx.socket, "/chat/completions", %{"model" => "m"}, [{"authorization", "Bearer from-the-node"}])
+      assert {400, %{"error" => %{"message" => "the gateway does not forward streamed replies"}}} = post(ctx.socket, "/chat/completions", %{"model" => "m", "stream" => true})
+      refute_receive {:upstream, _, _}, 200
+    end
+  end
+
   test "refuses calls past the hourly limit, and the limit survives a restart", ctx do
     upstream = upstream(200, %{"content" => []})
     gateway = start_gateway(ctx, upstream, [{"MOLT_GATEWAY_CALLS_PER_HOUR", "2"}])
@@ -62,7 +118,7 @@ defmodule Molt.GatewayTest do
     refute_receive {:upstream, _, _}, 200
   end
 
-  test "serves nothing but the two endpoints, and forwards nowhere else", ctx do
+  test "serves nothing but its endpoints, and forwards nowhere else", ctx do
     start_gateway(ctx, upstream(200, %{"content" => []}))
     assert {404, _} = post(ctx.socket, "/v1/files", %{})
     assert {404, _} = post(ctx.socket, "/v1/messages/batches", %{})
@@ -109,7 +165,7 @@ defmodule Molt.GatewayTest do
   # -- helpers ---------------------------------------------------------------
 
   defp env(ctx, upstream, extra) do
-    [{"MOLT_STATE", ctx.state}, {"MOLT_GATEWAY_UPSTREAM", upstream}, {"ANTHROPIC_API_KEY", nil}, {"HTTPS_PROXY", nil}, {"https_proxy", nil}] ++ extra
+    [{"MOLT_STATE", ctx.state}, {"MOLT_GATEWAY_UPSTREAM", upstream}, {"ANTHROPIC_API_KEY", nil}, {"MOLT_GATEWAY_OPENAI_KEY", nil}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", nil}, {"HTTPS_PROXY", nil}, {"https_proxy", nil}] ++ extra
   end
 
   defp start_gateway(ctx, upstream, extra \\ []) do

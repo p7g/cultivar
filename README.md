@@ -78,7 +78,9 @@ For the kernel (never passed to the node):
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MOLT_STATE` | `~/.molt` | the gateway's directory; must be outside the checkout |
-| `ANTHROPIC_API_KEY` | unset | the key, if not in `$MOLT_STATE/anthropic_key` |
+| `ANTHROPIC_API_KEY` | unset | the Anthropic key, if not in `$MOLT_STATE/anthropic_key` |
+| `MOLT_GATEWAY_OPENAI_KEY` | unset | the key for an OpenAI-style provider, if not in `$MOLT_STATE/openai_key` |
+| `MOLT_GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com/v1` | base URL for Chat Completions calls; for DeepSeek, `https://api.deepseek.com` |
 | `MOLT_GATEWAY_CALLS_PER_HOUR` | `200` | model calls allowed per hour |
 | `MOLT_GATEWAY_TOKENS_PER_DAY` | no limit | input plus output tokens allowed per day |
 | `MOLT_GATEWAY_MODELS` | any | comma-separated model ids the node may use |
