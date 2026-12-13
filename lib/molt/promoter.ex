@@ -169,7 +169,7 @@ defmodule Molt.Promoter do
     for log <- Molt.Log.logs(), do: Molt.Log.append(Molt.Event.new(log, "promoter", "code_changed", body))
   end
 
-  # A fresh VM that cannot touch the live node's data, console port or API key.
+  # A fresh VM that cannot touch the live node's data, console, gateway or API key.
   defp mix(path, args) do
     env = [
       {"MIX_ENV", "test"},
@@ -177,6 +177,8 @@ defmodule Molt.Promoter do
       {"MOLT_DATA", Path.join(path, "_build/scratch-data")},
       {"MOLT_BACKEND", "fake"},
       {"MOLT_CONSOLE_PORT", "0"},
+      {"MOLT_CONSOLE_SOCKET", nil},
+      {"MOLT_API_SOCKET", nil},
       {"ANTHROPIC_API_KEY", nil}
     ]
 

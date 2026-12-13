@@ -7,9 +7,12 @@ defmodule Molt.Model.Anthropic do
   and sent back unchanged on later calls, which is what the API expects for
   blocks such as reasoning.
 
-  Settings: `:api_base`, `:api_key`, `:model_id` (see `Molt.Config`). With no
-  key set, no key header is sent, which is how the node will talk to a local
-  gateway that holds the key.
+  Settings (see `Molt.Config`): `:model_id`, and one of two ways to reach the API.
+
+    * `:api_socket` — the gateway's socket file. This is the normal setup: the
+      gateway holds the key and adds it, and the node never sees it.
+    * `:api_base` and `:api_key` — a direct connection, for running without a
+      gateway. With no key set, no key header is sent.
   """
   @behaviour Molt.Model
 
@@ -98,17 +101,11 @@ defmodule Molt.Model.Anthropic do
   defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
 
   defp post(path, body, attempt \\ 1) do
-    url = String.to_charlist(Molt.Config.get(:api_base) <> path)
-    key = Molt.Config.get(:api_key)
-    headers = [{~c"anthropic-version", ~c"2023-06-01"}] ++ if(key, do: [{~c"x-api-key", String.to_charlist(key)}], else: [])
-    request = {url, headers, ~c"application/json", JSON.encode!(body)}
-    http_opts = [timeout: 600_000, connect_timeout: 15_000] ++ tls(url)
-
-    case :httpc.request(:post, request, http_opts, body_format: :binary) do
+    case request(path, JSON.encode!(body)) do
       {:ok, {{_, 200, _}, _headers, response}} ->
         {:ok, JSON.decode!(response)}
 
-      {:ok, {{_, status, _}, _headers, _response}} when status in [429, 500, 502, 503, 529] and attempt < 4 ->
+      {:ok, {{_, status, _}, _headers, _response}} when status in [500, 502, 503, 529] and attempt < 4 ->
         Process.sleep(attempt * attempt * 2_000)
         post(path, body, attempt + 1)
 
@@ -117,6 +114,25 @@ defmodule Molt.Model.Anthropic do
 
       {:error, reason} ->
         {:error, {:request_failed, reason}}
+    end
+  end
+
+  @version {~c"anthropic-version", ~c"2023-06-01"}
+  @profile :molt_gateway
+
+  defp request(path, json) do
+    case Molt.Config.get(:api_socket) do
+      nil ->
+        url = String.to_charlist(Molt.Config.get(:api_base) <> path)
+        key = Molt.Config.get(:api_key)
+        headers = [@version] ++ if(key, do: [{~c"x-api-key", String.to_charlist(key)}], else: [])
+        :httpc.request(:post, {url, headers, ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000] ++ tls(url), body_format: :binary)
+
+      socket ->
+        # The host name is ignored: the connection goes to the socket file.
+        :inets.start(:httpc, profile: @profile)
+        :ok = :httpc.set_options([ipfamily: :local, unix_socket: String.to_charlist(socket)], @profile)
+        :httpc.request(:post, {String.to_charlist("http://gateway" <> path), [@version], ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000], [body_format: :binary], @profile)
     end
   end
 

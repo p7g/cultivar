@@ -272,6 +272,8 @@ defmodule Molt.AcceptanceTest do
   defp start_watchdog(root, port) do
     env = [
       {"MOLT_BACKEND", "fake"},
+      # This run is about the embryo itself. The sandboxed run is in sandbox_test.exs.
+      {"MOLT_SANDBOX", "off"},
       {"MOLT_CONSOLE_PORT", Integer.to_string(port)},
       {"MOLT_HEARTBEAT_MS", "500"},
       {"MOLT_WATCHDOG_STALE_S", "6"},

@@ -70,16 +70,45 @@ not "repair in place".
 ### The kernel (outside the node, frozen)
 
 Everything under `kernel/`, plus `mix.exs`, `mix.lock` and `deps/`. The promoter
-refuses any change that touches these. Only a human changes them, by hand.
+refuses any change that touches these, and inside the sandbox they are mounted
+read-only, so the node cannot change them directly either. Only a human changes
+them, by hand.
 
-- `kernel/watchdog.sh` runs as a separate OS process. It starts the node and
-  watches its heartbeat. If the node dies or goes quiet while unverified code is
-  checked out, it resets the source to the `last-good` tag and restarts.
+- `kernel/run.sh` starts the system: the gateway, then the watchdog.
+- `kernel/gateway.exs` is a separate OS process that holds the API key, adds it
+  to model calls, and enforces a budget kept on disk where the node cannot
+  reach it. It forwards to one fixed address and serves nothing else.
+- `kernel/sandbox.sh` runs a command inside a bubblewrap container. The node,
+  and everything it starts, runs through it.
+- `kernel/watchdog.sh` runs as a separate OS process, outside the sandbox. It
+  starts the node and watches its heartbeat. If the node dies or goes quiet
+  while unverified code is checked out, it resets the source to the `last-good`
+  tag and restarts.
 - `kernel/smoke_test.exs` is the frozen test every change must pass in a fresh
   VM before it is promoted. It exists so the agent cannot make a change pass by
   weakening the tests.
 - `kernel/INVARIANTS.md` is loaded into every prompt. It tells the agent why
   these boundaries exist, so a later version does not tidy them away.
+
+### The boundary
+
+```
+  outside the sandbox                  inside the sandbox
+  -------------------                  ------------------
+  run.sh
+   |- gateway  <---- gateway.sock ---- node (model calls)
+   |    holds the key, the budget          evals, shell commands,
+   |    and the only network access        fresh VMs for tests
+   '- watchdog ---- starts, watches -->
+  you          ---- console.sock ----> console
+```
+
+Inside, there is no network, no view of other processes, no home directory, no
+capabilities, and a clean environment. The checkout is writable except for the
+kernel. Two socket files are the only ways across: the gateway's, for model
+calls, and the console's, for the owner. The gateway's state directory
+(`~/.molt` by default) holds the key, the budget counters and the usage log,
+and is not visible inside at all.
 
 ## The event envelope
 
@@ -178,10 +207,10 @@ can do.
   than in an ordinary agent, because a planted change that is promoted becomes
   permanent. This follows from the previous rule: only main-node eval can reach
   the promoter.
-- **Secrets live outside the node.** Planned: a gateway process holds API keys
-  and adds them to outgoing requests; the node can reach nothing but the
-  gateway. The same gateway receives inbound webhooks, verifies them and stamps
-  `source`. It is also the right home for the budget.
+- **Secrets live outside the node.** Built: the gateway holds the API key and
+  adds it to outgoing requests, and on Linux the sandbox leaves the node able
+  to reach nothing but the gateway. The gateway also owns the budget. Planned:
+  the same gateway receives inbound webhooks, verifies them and stamps `source`.
 - **Tainted-to-trusted crossings are narrow.** Free text passed to a trusted loop
   carries the injection with it. Results cross as fixed-shape data or through
   human approval. This is the least settled part of the design.
@@ -217,10 +246,39 @@ The model already knows Elixir. The prompt is mostly about its situation:
 Start small and add guidance only when the logs show a specific failure,
 recording the reason next to each addition.
 
-## Known limits of the embryo
+## Known limits
 
-- The in-node budget, trust gate and promoter checks are conventions: main-node
-  eval can bypass them. They become real when the gateway and sandbox exist.
+Of the sandbox and gateway:
+
+- **Linux only.** The sandbox uses bubblewrap. On macOS the system runs with
+  `MOLT_SANDBOX=off`: the key is still kept out of the node's environment, but
+  nothing stops the node reading the key file or using the network.
+- **The checkout belongs to the node, including its git history.** Do not run
+  git or mix on the live checkout from outside the sandbox: a compromised node
+  could have planted hooks, git configuration or code that those tools would
+  run with your privileges. Use `kernel/sandbox.sh git ...`, or fetch from it
+  into a separate clone. For the same reason, kernel files are protected from
+  direct writes, but a node could commit a change to them, and that change
+  would take effect if a person later checked it out from outside. Review
+  before you do. A stronger layout would run the kernel from a separate,
+  owner-controlled clone; that is not built.
+- **The watchdog guards against bugs, not against a hostile node.** It trusts
+  the `last-good` tag, which the node can move.
+- **No resource limits.** The node can fill the disk or exhaust memory.
+- **Data can still leave through the two sockets:** to the model provider in
+  prompts, and to the owner through the console.
+- **The sandbox is only as good as its test.** It was first written without
+  dropping capabilities, which passed every write test and still let a node
+  started by root remount the kernel writable. `test/sandbox_test.exs` now
+  tries that and the other escapes it could think of. Add to it when you think
+  of another.
+
+Of the body:
+
+- The in-node budget is a convention, and it resets on restart. The gateway's
+  budget is the real one.
+- The trust gate is enforced by `Molt.Loop`, which a trusted loop could change.
+  It holds against tainted loops because they have no eval at all.
 - Eval results are labelled trusted. Once eval can fetch outside content, those
   results need source labels too.
 - There is no context compaction. A long log will eventually exceed the model's
@@ -238,8 +296,9 @@ recording the reason next to each addition.
 
 ## Build order
 
-1. **The embryo: log, loop, eval, console, promoter, watchdog.** (this commit)
-2. The sandbox and the gateway, with keys moved out of the node.
+1. **The embryo: log, loop, eval, console, promoter, watchdog.** Done.
+2. **The sandbox and the gateway, with keys moved out of the node.** Done for
+   Linux. A macOS sandbox is still to do.
 3. The agent builds its own LiveView interface as a second reader of the log.
    This is the first real test of self-modification.
 4. Taint enforcement beyond the simple gate: sandboxed eval for tainted loops,

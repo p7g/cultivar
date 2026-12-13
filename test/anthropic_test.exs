@@ -123,5 +123,32 @@ defmodule Molt.Model.AnthropicTest do
         assert {:error, {:request_failed, _}} = Anthropic.complete(%{system: "s", messages: [%{role: "user", text: "hi"}]})
       end)
     end
+  
+    test "talks to the gateway over a socket file and never sends a key, even if it has one" do
+      path = Path.join(System.tmp_dir!(), "molt-gw-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ifaddr: {:local, path}])
+      test = self()
+
+      spawn_link(fn ->
+        {:ok, socket} = :gen_tcp.accept(listener, 5_000)
+        send(test, {:request, read_request(socket, "")})
+        payload = JSON.encode!(%{"content" => [%{"type" => "text", "text" => "via the gateway"}]})
+        :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: #{byte_size(payload)}\r\nconnection: close\r\n\r\n#{payload}")
+        :gen_tcp.close(socket)
+      end)
+
+      T.with_env(:api_socket, path, fn ->
+        with_api("http://127.0.0.1:1", "a-key-that-must-not-leave", fn ->
+          assert {:ok, %{text: "via the gateway"}} = Anthropic.complete(%{system: "s", messages: [%{role: "user", text: "hi"}]})
+        end)
+      end)
+
+      assert_receive {:request, {head, %{"messages" => [_]}}}
+      assert head =~ "POST /v1/messages"
+      assert head =~ ~r/anthropic-version: 2023-06-01/i
+      refute head =~ ~r/x-api-key/i
+      refute head =~ "a-key-that-must-not-leave"
+      File.rm(path)
+    end
   end
 end
