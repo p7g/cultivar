@@ -110,7 +110,8 @@ defmodule Molt.SandboxTest do
       before = git!(root, ["rev-parse", "HEAD"])
       source = "defmodule Molt.Hello do\n  @moduledoc \"Says hi.\"\n  def hi, do: :hi_from_inside\nend\n"
       code = ~s|{:ok, w} = Molt.Promoter.checkout(); File.write!(Path.join(w.path, "lib/molt/hello.ex"), #{inspect(source)}); Molt.Promoter.promote(w.path, "add hello") \|> case do {:ok, _} -> :promoted; other -> other end|
-      assert inside(console, code) == ":promoted"
+      # The promote does not return: what comes back is the result the new code showed the model.
+      assert inside(console, code) =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
       assert inside(console, "Molt.Hello.hi()") == ":hi_from_inside"
       assert git!(root, ["rev-parse", "HEAD"]) != before
       assert git!(root, ["status", "--porcelain"]) == ""

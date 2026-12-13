@@ -5,13 +5,20 @@ defmodule Molt.Promoter do
       {:ok, w} = Molt.Promoter.checkout()      # a private copy of the source
       # ... edit files under w.path ...
       Molt.Promoter.test(w.path)               # run the tests in a fresh VM
-      Molt.Promoter.promote(w.path, "summary") # test, load into this node, commit
+      Molt.Promoter.promote(w.path, "summary") # check it, then switch to it
 
   Preparing a change takes no lock, so loops never wait on each other while a
-  model thinks. Promotion itself runs in this one process, one at a time. A
-  change is refused if it is not based on the current HEAD, if it touches the
-  kernel, or if it fails the frozen smoke test or the test suite. If loading it
-  into the node fails, the source is reset and the old code reloaded.
+  model thinks. Promotion itself runs in this one process, one at a time.
+
+  A change is refused, with nothing loaded, if it is not based on the current
+  HEAD, if it touches the kernel, if it fails the frozen smoke test or the test
+  suite, or if the canary fails: a fresh VM on the new code that makes the
+  promoting conversation's next model call (see `Molt.Canary`).
+
+  From inside a turn, `promote/2` behaves like `exec`. On failure it returns
+  `{:error, reason}` and the eval carries on. On success it does not return:
+  the eval ends there, and the turn continues on the new code, from the reply
+  the canary obtained. Outside a turn it returns `{:ok, commit}`.
   """
   use GenServer
 
@@ -47,8 +54,48 @@ defmodule Molt.Promoter do
   `{:error, reason}`. On failure the worktree is kept so it can be fixed.
   """
   def promote(path, summary) when is_binary(path) and is_binary(summary) do
-    GenServer.call(__MODULE__, {:promote, Path.expand(path), summary}, :infinity)
+    # Set by `Molt.Eval` when this is running inside a turn's eval.
+    turn = Process.get(:molt_turn)
+
+    case GenServer.call(__MODULE__, {:promote, Path.expand(path), summary, turn}, :infinity) do
+      {:exec, commit} -> exit({:molt_exec, commit})
+      other -> other
+    end
   end
+
+  @window_s 30 * 60
+
+  @doc """
+  Called when a turn ends in an error. If that happens soon after a promotion
+  made from another conversation, that conversation is told, once per failing
+  conversation and commit, so whoever made the change can fix or revert it.
+  """
+  def report_failure(log, reason) do
+    with {:ok, text} <- File.read(last_promotion()),
+         {:ok, %{"log" => owner, "commit" => commit, "at" => at, "reported" => reported} = promotion} <- JSON.decode(text),
+         true <- is_binary(owner) and owner != log,
+         minutes = div(System.os_time(:second) - at, 60),
+         true <- minutes * 60 < @window_s and log not in reported do
+      File.write!(last_promotion(), JSON.encode!(%{promotion | "reported" => [log | reported]}))
+
+      Molt.Router.deliver(%{
+        "log" => owner,
+        "source" => "promoter",
+        "type" => "message",
+        "body" => %{
+          "text" =>
+            "A turn in another conversation (#{log}) failed #{minutes} min after your promotion #{String.slice(commit, 0, 12)} " <>
+              "(#{promotion["summary"]}). The error was: #{reason}\nIf your change caused it, fix it or revert it."
+        }
+      })
+    end
+
+    :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp last_promotion, do: Path.join(Molt.Config.get(:data_dir), "last_promotion.json")
 
   @doc "Removes a worktree and its branch."
   def discard(path) do
@@ -63,10 +110,10 @@ defmodule Molt.Promoter do
   def init(_), do: {:ok, nil}
 
   @impl true
-  def handle_call({:promote, path, summary}, _from, state) do
+  def handle_call({:promote, path, summary, turn}, _from, state) do
     result =
       try do
-        run(path, summary)
+        run(path, summary, turn)
       catch
         kind, reason -> {:error, {:promoter_crashed, Exception.format(kind, reason, __STACKTRACE__)}}
       end
@@ -74,7 +121,7 @@ defmodule Molt.Promoter do
     {:reply, result, state}
   end
 
-  defp run(path, summary) do
+  defp run(path, summary, turn) do
     root = Molt.Config.get(:root)
 
     with :ok <- commit(path, summary),
@@ -85,13 +132,68 @@ defmodule Molt.Promoter do
          :ok <- kernel_untouched(root, head, tip),
          :ok <- passes(path, :smoke_test_failed, ["run", "--no-start", Path.join(root, "kernel/smoke_test.exs")]),
          :ok <- passes(path, :tests_failed, ["test"]),
+         {:ok, canary} <- canary(path, turn, tip),
+         # Everything above ran in fresh VMs. Only now does the live node change.
          :ok <- fast_forward(root, tip),
          :ok <- load(root, head) do
       Molt.Sh.git(root, ["tag", "-f", "last-good", tip])
+      File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => turn && turn.log, "at" => System.os_time(:second), "reported" => []}))
+      # The note goes to every log first, so that nothing can slip in between
+      # the canary's reply and the end of this promotion.
       announce(tip, summary)
+      if canary, do: hand_over(turn, canary)
       discard(path)
-      {:ok, tip}
+      if turn, do: {:exec, tip}, else: {:ok, tip}
     end
+  end
+
+  # Outside a turn there is no conversation to carry on, so there is nothing for a canary to do.
+  defp canary(_path, nil, _tip), do: {:ok, nil}
+
+  defp canary(path, turn, tip) do
+    # The canary reads the live log, and talks to the model the way this node does.
+    env = [
+      {"MIX_ENV", "test"},
+      {"MOLT_ROOT", path},
+      {"MOLT_DATA", Molt.Config.get(:data_dir)},
+      {"MOLT_BACKEND", Molt.Config.get(:backend)},
+      {"MOLT_MODEL_ID", Molt.Config.get(:model_id)},
+      {"MOLT_API_BASE", Molt.Config.get(:api_base)},
+      {"MOLT_API_SOCKET", Molt.Config.get(:api_socket)},
+      {"MOLT_CONSOLE_PORT", "0"},
+      {"MOLT_CONSOLE_SOCKET", nil},
+      {"MOLT_CANARY_LOG", turn.log},
+      {"MOLT_CANARY_EVAL", turn.eval_id},
+      {"MOLT_CANARY_COMMIT", tip}
+    ]
+
+    {output, status} = Molt.Sh.run("mix", ["run", "--no-start", "-e", "Molt.Canary.main()"], cd: path, env: env)
+    marker = Molt.Canary.marker()
+
+    answer =
+      with true <- is_binary(output),
+           line when is_binary(line) <- output |> String.split("\n") |> Enum.find(&String.starts_with?(&1, marker)),
+           {:ok, answer} <- JSON.decode(String.replace_prefix(line, marker, "")) do
+        answer
+      else
+        _ -> nil
+      end
+
+    case {status, answer} do
+      {0, %{"ok" => true, "reply" => %{}, "results" => [_ | _]} = answer} -> {:ok, answer}
+      {_, %{"reason" => reason}} -> {:error, {:canary_failed, reason}}
+      {:timeout, _} -> {:error, {:canary_failed, "timed out"}}
+      _ -> {:error, {:canary_failed, last(to_string(output), 4_000)}}
+    end
+  end
+
+  # Writes what the canary established into the conversation: the results the
+  # model was shown, then its reply. Any evals in that reply have not been
+  # started, which `deferred` tells the loop.
+  defp hand_over(turn, %{"results" => results, "reply" => reply, "seen" => seen}) do
+    for result <- results, do: Molt.Log.append(Molt.Event.new(turn.log, "eval", "eval_result", result))
+    body = %{"text" => reply["text"], "evals" => reply["evals"], "seen" => seen, "deferred" => reply["evals"] != []}
+    Molt.Log.append(Molt.Event.new(turn.log, "model", "assistant", body, %{"extra" => reply["extra"] || %{}}))
   end
 
   defp commit(path, summary) do

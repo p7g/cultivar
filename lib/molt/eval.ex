@@ -13,7 +13,13 @@ defmodule Molt.Eval do
   Evaluates `code`. Returns a map with `"ok"`, the captured `"output"`, and
   either `"value"` (inspected) or `"error"`.
 
-  Options: `:timeout` in ms and `:max_heap_mb`.
+  Options: `:timeout` in ms, `:max_heap_mb`, and `:turn`, a map naming the
+  conversation and eval this run belongs to, which `Molt.Promoter.promote/2`
+  reads to know who is asking.
+
+  One result is different from the rest: `%{"exec" => commit}`. It means the
+  code promoted a change. As with `exec`, the eval ended at that point and did
+  not return; the turn carries on in the new code.
   """
   def run(code, opts \\ []) when is_binary(code) do
     timeout = opts[:timeout] || Molt.Config.get(:eval_timeout_ms)
@@ -30,6 +36,7 @@ defmodule Molt.Eval do
       spawn_link(fn ->
         Process.flag(:max_heap_size, %{size: heap_words, kill: true, error_logger: false})
         Process.group_leader(self(), io)
+        if opts[:turn], do: Process.put(:molt_turn, opts[:turn])
         send(caller, {ref, evaluate(code)})
       end)
 
@@ -41,6 +48,9 @@ defmodule Molt.Eval do
           end
 
           outcome
+
+        {:EXIT, ^pid, {:molt_exec, commit}} ->
+          {:exec, commit}
 
         {:EXIT, ^pid, reason} ->
           {:error, "the eval process was killed (#{inspect(reason)}); it may have exceeded the heap limit"}
@@ -59,6 +69,7 @@ defmodule Molt.Eval do
     {:ok, {_input, output}} = StringIO.close(io)
 
     case outcome do
+      {:exec, commit} -> %{"exec" => commit}
       {:ok, value} -> %{"ok" => true, "output" => clip(output), "value" => clip(value)}
       {:error, message} -> %{"ok" => false, "output" => clip(output), "error" => clip(message)}
     end
@@ -77,6 +88,8 @@ defmodule Molt.Eval do
           {value, _binding} = Code.eval_string(code, [], file: "eval")
           {:ok, inspect(value, pretty: true, limit: 200, printable_limit: 4_096)}
         catch
+          # A promotion ends the eval by exiting. That is not an error to report.
+          :exit, {:molt_exec, _} = exec -> exit(exec)
           kind, reason -> {:error, Exception.format(kind, reason, __STACKTRACE__)}
         end
       end)

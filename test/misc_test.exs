@@ -34,7 +34,6 @@ defmodule Molt.BudgetTest do
     T.with_env(:max_calls_per_hour, Molt.Budget.used() + 1, fn ->
       assert {:ok, _} = Molt.Model.complete(%{system: "", messages: [%{role: "user", text: "hi"}]})
       assert {:error, :model_call_budget_exhausted} = Molt.Model.complete(%{system: "", messages: [%{role: "user", text: "hi"}]})
-      assert {:error, :model_call_budget_exhausted} = Molt.Model.ping()
     end)
   end
 end

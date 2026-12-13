@@ -50,7 +50,7 @@ defmodule Molt.AcceptanceTest do
     step("ships a change to itself: a new module, loaded without a restart", fn ->
       before = head(root)
       node = node_pid(root)
-      assert promote(console, "lib/molt/hello.ex", hello(1), "add hello") == "molt> done: => :promoted"
+      assert promoted?(promote(console, "lib/molt/hello.ex", hello(1), "add hello"))
       assert ask(console, "eval: Molt.Hello.hi()") == "molt> done: => :hi_v1"
       assert head(root) != before
       assert git!(root, ["log", "-1", "--format=%s"]) == "add hello"
@@ -62,7 +62,7 @@ defmodule Molt.AcceptanceTest do
 
     step("changes the same module twice more, so three versions have been loaded", fn ->
       for version <- [2, 3] do
-        assert promote(console, "lib/molt/hello.ex", hello(version), "hello v#{version}") == "molt> done: => :promoted"
+        assert promoted?(promote(console, "lib/molt/hello.ex", hello(version), "hello v#{version}"))
         assert ask(console, "eval: Molt.Hello.hi()") == "molt> done: => :hi_v#{version}"
       end
 
@@ -75,7 +75,7 @@ defmodule Molt.AcceptanceTest do
 
     step("unloads a module whose file is deleted", fn ->
       code = ~s|{:ok, w} = Molt.Promoter.checkout(); File.rm!(Path.join(w.path, "lib/molt/hello.ex")); Molt.Promoter.promote(w.path, "remove hello")#{@outcome}|
-      assert ask(console, "eval: " <> code) == "molt> done: => :promoted"
+      assert promoted?(ask(console, "eval: " <> code))
       assert ask(console, "eval: Code.ensure_loaded?(Molt.Hello)") == "molt> done: => false"
     end)
 
@@ -107,16 +107,44 @@ defmodule Molt.AcceptanceTest do
     end)
 
     step("refuses a change built on an old base, and accepts it once rebased", fn ->
-      code =
+      # Two changes prepared from the same base. A successful promote ends its eval, so each step is its own eval.
+      note = ~s|Path.join(Molt.Config.get(:data_dir), "two-changes")|
+
+      prepare =
         ~s|{:ok, a} = Molt.Promoter.checkout(); {:ok, b} = Molt.Promoter.checkout(); | <>
           ~s|File.write!(Path.join(a.path, "lib/molt/a.ex"), #{inspect(mod("A"))}); | <>
           ~s|File.write!(Path.join(b.path, "lib/molt/b.ex"), #{inspect(mod("B"))}); | <>
-          ~s|first = Molt.Promoter.promote(a.path, "add a"); stale = Molt.Promoter.promote(b.path, "add b"); | <>
-          ~s|System.cmd("git", ["-c", "user.name=molt", "-c", "user.email=molt@localhost", "rebase", "-q", "main"], cd: b.path); | <>
-          ~s|rebased = Molt.Promoter.promote(b.path, "add b"); {elem(first, 0), elem(stale, 0), elem(elem(stale, 1), 0), elem(rebased, 0)}|
+          ~s|File.write!(#{note}, a.path <> "\\n" <> b.path); :ready|
 
-      assert ask(console, "eval: " <> code) == "molt> done: => {:ok, :error, :base_moved, :ok}"
+      assert ask(console, "eval: " <> prepare) == "molt> done: => :ready"
+      assert promoted?(ask(console, ~s|eval: [a, _] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(a, "add a")#{@outcome}|))
+      assert ask(console, ~s|eval: [_, b] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(b, "add b")#{@outcome}|) == "molt> done: => :base_moved"
+
+      rebase =
+        ~s|[_, b] = String.split(File.read!(#{note}), "\\n"); | <>
+          ~s|System.cmd("git", ["-c", "user.name=molt", "-c", "user.email=molt@localhost", "rebase", "-q", "main"], cd: b); | <>
+          ~s|Molt.Promoter.promote(b, "add b")#{@outcome}|
+
+      assert promoted?(ask(console, "eval: " <> rebase))
       assert ask(console, "eval: {Molt.A.name(), Molt.B.name()}") == ~s|molt> done: => {"A", "B"}|
+    end)
+
+    step("refuses a change whose canary fails, without loading any of it", fn ->
+      # It passes the smoke test and the suite, and breaks only the call the canary makes.
+      before = head(root)
+
+      code =
+        edit(
+          "lib/molt/model/fake.ex",
+          ~s|%{role: "result", text: text} -> reply("done: " <> text)|,
+          ~s|%{role: "result", text: text} -> if(System.get_env("MOLT_CANARY_LOG"), do: {:error, :broken_in_the_canary}, else: reply("done: " <> text))|,
+          "break the canary's call"
+        )
+
+      assert ask(console, "eval: " <> code) == "molt> done: => :canary_failed"
+      assert head(root) == before
+      assert git!(root, ["status", "--porcelain"]) == ""
+      assert ask(console, "eval: 6 * 7") == "molt> done: => 42"
     end)
 
     step("rolls back a change that passes in a fresh VM but fails in the live node", fn ->
@@ -140,21 +168,30 @@ defmodule Molt.AcceptanceTest do
 
     step("changes the modules that are running the change, three promotions in a row", fn ->
       for version <- 1..3 do
-        assert ask(console, "eval: " <> mark(~w(loop eval promoter), version) <> @outcome) == "molt> done: => :promoted"
-        assert ask(console, "eval: {Molt.Loop.marker(), Molt.Eval.marker(), Molt.Promoter.marker()}") == "molt> done: => {#{version}, #{version}, #{version}}"
+        assert promoted?(ask(console, "eval: " <> mark(~w(loop eval promoter canary), version) <> @outcome))
+        assert ask(console, "eval: {Molt.Loop.marker(), Molt.Eval.marker(), Molt.Promoter.marker(), Molt.Canary.marker_version()}") == "molt> done: => {#{version}, #{version}, #{version}, #{version}}"
       end
     end)
 
-    step("recovers when one eval replaces a module it is running in twice", fn ->
-      # Only one previous version of a module is kept, so the second promotion
-      # kills the turn that is still inside the first. The turn is picked up
-      # from the log, with the eval marked as interrupted. Both changes land.
+    step("ends an eval at a successful promote: nothing written after it runs", fn ->
       before = head(root)
-      assert ask(console, "eval: " <> twice()) == "molt> done: error: interrupted before it finished; its effects are unknown"
-      assert ask(console, "eval: Molt.Eval.marker()") == "molt> done: => 5"
-      assert ask(console, "eval: Molt.Health.check()") == "molt> done: => :ok"
-      assert git!(root, ["rev-list", "--count", before <> "..HEAD"]) == "2"
+      after_promote = Path.join(root, "data/after-promote")
+      code = mark(~w(eval), 4) <> ~s|; File.write!(#{inspect(after_promote)}, "ran")|
+      assert promoted?(ask(console, "eval: " <> code))
+      refute File.exists?(after_promote)
+      assert ask(console, "eval: Molt.Eval.marker()") == "molt> done: => 4"
+      assert git!(root, ["rev-list", "--count", before <> "..HEAD"]) == "1"
       assert git!(root, ["rev-parse", "last-good"]) == head(root)
+    end)
+
+    step("writes the promotion's result and the canary's reply into the log, in order", fn ->
+      # Around the last promotion: the reply that asked for it, the note sent to every log, the
+      # promote's result, then the reply the canary obtained, which had read up to the asking reply.
+      code =
+        ~s|ev = Molt.Log.read("console"); i = length(ev) - 1 - Enum.find_index(Enum.reverse(ev), & &1["body"]["promoted"]); | <>
+          ~s|[p, c, e, a] = Enum.slice(ev, i - 2, 4); {Enum.map_join([p, c, e, a], ",", & &1["type"]), a["body"]["seen"] == p["id"], e["body"]["promoted"] == #{inspect(head(root))}}|
+
+      assert ask(console, "eval: " <> code) == ~s|molt> done: => {"assistant,code_changed,eval_result,assistant", true, true}|
     end)
 
     step("is restarted by the watchdog when it stops responding", fn ->
@@ -191,18 +228,20 @@ defmodule Molt.AcceptanceTest do
     IO.puts("  ok  #{name} (#{div(System.monotonic_time(:millisecond) - started, 1000)}s)")
   end
 
+  # A promotion that succeeded: the eval's result is the commit, shown to the model by the new code.
+  defp promoted?(line), do: line =~ ~r/^molt> done: => \{:ok, "[0-9a-f]{40}"\}$/
+
   defp hello(version), do: "defmodule Molt.Hello do\n  @moduledoc \"Says hi, version #{version}.\"\n  def hi, do: :hi_v#{version}\nend\n"
   defp mod(name), do: "defmodule Molt.#{name} do\n  @moduledoc \"Module #{name}.\"\n  def name, do: #{inspect(name)}\nend\n"
 
   # One line of code that sets `def marker` in the named modules, in a fresh worktree, and promotes it.
   defp mark(names, version, var \\ "w") do
     ~s|{:ok, #{var}} = Molt.Promoter.checkout(); for f <- #{inspect(names)} do p = Path.join(#{var}.path, "lib/molt/" <> f <> ".ex"); | <>
-      ~s|src = p \|> File.read!() \|> String.replace(~r/\\n\\n  @doc false\\n  def marker, do: \\d+/, ""); | <>
-      ~s|File.write!(p, String.replace(src, ~r/\\nend\\n\\z/, "\\n\\n  @doc false\\n  def marker, do: #{version}\\nend\\n")) end; | <>
+      ~s|name = if(f == "canary", do: "marker_version", else: "marker"); | <>
+      ~s|src = p \|> File.read!() \|> String.replace(~r/\\n\\n  @doc false\\n  def marker(_version)?, do: \\d+/, ""); | <>
+      ~s|File.write!(p, String.replace(src, ~r/\\nend\\n\\z/, "\\n\\n  @doc false\\n  def " <> name <> ", do: #{version}\\nend\\n")) end; | <>
       ~s|Molt.Promoter.promote(#{var}.path, "markers #{version}")|
   end
-
-  defp twice, do: mark(~w(eval), 4, "a") <> "; " <> mark(~w(eval), 5, "b")
 
   # One line of code that writes a file into a fresh worktree and promotes it.
   defp promote(console, file, content, summary) do

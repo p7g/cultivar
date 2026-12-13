@@ -218,13 +218,11 @@ defmodule Molt.Model.AnthropicTest do
       assert %{"messages" => [%{"role" => "user"}], "tools" => [_], "system" => [%{"text" => "s"}]} = body
     end
 
-    test "sends no key header when no key is set, as it will behind the gateway" do
+    test "sends no key header when no key is set" do
       base = serve(200, %{"content" => [%{"type" => "text", "text" => "ok"}]})
-      with_api(base, nil, fn -> assert :ok = Anthropic.ping() end)
-      assert_receive {:request, {head, body}}
+      with_api(base, nil, fn -> assert {:ok, %{text: "ok"}} = Anthropic.complete(%{system: "s", messages: [%{role: "user", text: "hi"}]}) end)
+      assert_receive {:request, {head, _body}}
       refute head =~ ~r/x-api-key/i
-      refute Map.has_key?(body, "tools")
-      refute JSON.encode!(body) =~ "cache_control"
     end
 
     test "an error status is returned, not raised" do
@@ -287,12 +285,6 @@ defmodule Molt.Model.AnthropicTest do
       with_api(base, "k", fn -> assert {:error, {:http, 400, _}} = Anthropic.complete(%{system: "p", messages: [%{role: "user", text: "q"}]}) end)
       assert_receive {:request, _}
       refute_receive {:request, _}, 200
-    end
-
-    test "probe sends the whole conversation and asks for almost nothing back" do
-      base = serve(200, %{"content" => []})
-      with_api(base, "k", fn -> assert :ok = Anthropic.probe(@view) end)
-      assert_receive {:request, {_, %{"max_tokens" => 16, "tools" => [_], "messages" => [_, _, _, _]}}}
     end
 
     test "talks to the gateway over a socket file and never sends a key, even if it has one" do

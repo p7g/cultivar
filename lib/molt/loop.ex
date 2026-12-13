@@ -98,48 +98,87 @@ defmodule Molt.Loop do
   defp maybe_start(state), do: state
 
   @doc """
-  One step of a turn: read the log, ask the model, run its evals. Runs in a task.
+  One step of a turn. Runs in a task.
 
-  It calls itself through the module name, so each step runs the newest loaded
-  version of this code even when a promotion happens mid-turn.
+  It looks at the log and does the next thing: run evals that a reply asked for
+  but that nobody has started, or ask the model, or stop because nothing is
+  waiting. It calls itself through the module name, so each step runs the newest
+  loaded version of this code. That is how a turn carries on after it promotes.
   """
   def step(log, n) do
-    events = repair(log, Molt.Log.read(log))
-    seen = List.last(events)["id"]
+    events = Molt.Log.read(log)
+    deferred = deferred(events)
 
-    if n >= Molt.Config.get(:max_steps_per_turn) do
-      finish(log, "error", %{"reason" => "step limit reached", "seen" => seen})
-    else
-      case Molt.Model.complete(Molt.Context.build(log, events)) do
-        {:ok, reply} ->
-          body = %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}
-          append(log, "model", "assistant", body, %{"extra" => reply.extra})
+    cond do
+      n >= Molt.Config.get(:max_steps_per_turn) ->
+        finish(log, "error", %{"reason" => "step limit reached"})
 
-          if reply.evals == [] do
-            :ok
-          else
-            tainted = Molt.Trust.tainted?(events)
-            for eval <- reply.evals, do: record(log, eval, evaluate(eval, tainted))
-            Molt.Loop.step(log, n + 1)
-          end
+      deferred ->
+        # Written down first, so a crash from here on marks them interrupted and never runs them twice.
+        append(log, "loop", "evals_started", %{"assistant" => deferred["id"]})
+        run(log, deferred["body"]["evals"], events, n)
 
-        {:error, reason} ->
-          finish(log, "error", %{"reason" => inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
-      end
+      not pending?(events) ->
+        :ok
+
+      true ->
+        think(log, repair(log, events), n)
     end
   end
 
-  defp evaluate(_eval, true) do
+  defp think(log, events, n) do
+    seen = List.last(events)["id"]
+
+    case Molt.Model.complete(Molt.Context.build(log, events)) do
+      {:ok, reply} ->
+        append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => reply.extra})
+        if reply.evals == [], do: :ok, else: run(log, reply.evals, events, n)
+
+      {:error, reason} ->
+        finish(log, "error", %{"reason" => inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
+    end
+  end
+
+  # Runs a reply's evals in order. If one of them promotes, it does not return:
+  # the promoter has already written its result and the model's next reply to
+  # the log, so the rest are left alone and the next step picks up from there.
+  defp run(log, evals, events, n) do
+    tainted = Molt.Trust.tainted?(events)
+
+    Enum.reduce_while(evals, :ok, fn eval, _ ->
+      case evaluate(log, eval, tainted) do
+        %{"exec" => _commit} -> {:halt, :ok}
+        result -> {:cont, record(log, eval, result)}
+      end
+    end)
+
+    Molt.Loop.step(log, n + 1)
+  end
+
+  # The last reply, if it came from a canary and its evals have not been started.
+  defp deferred(events) do
+    case events |> Enum.reverse() |> Enum.find(&(&1["type"] == "assistant")) do
+      %{"id" => id, "body" => %{"deferred" => true, "evals" => [_ | _]}} = reply ->
+        started = Enum.any?(events, &(&1["type"] == "evals_started" and &1["body"]["assistant"] == id))
+        if started, do: nil, else: reply
+
+      _ ->
+        nil
+    end
+  end
+
+  defp evaluate(_log, _eval, true) do
     %{"ok" => false, "output" => "", "error" => "refused: this loop has read untrusted content, so eval is disabled for it"}
   end
 
-  defp evaluate(eval, false) do
+  defp evaluate(log, eval, false) do
     timeout = if is_integer(eval["timeout_s"]), do: eval["timeout_s"] * 1_000, else: nil
-    Molt.Eval.run(eval["code"], timeout: timeout)
+    Molt.Eval.run(eval["code"], timeout: timeout, turn: %{log: log, eval_id: eval["id"]})
   end
 
   defp record(log, eval, result) do
     append(log, "eval", "eval_result", Map.merge(result, %{"id" => eval["id"], "text" => Molt.Eval.render(result)}))
+    :ok
   end
 
   # A turn that died mid-eval leaves requests without results. They are not
@@ -168,6 +207,8 @@ defmodule Molt.Loop do
   defp finish(log, type, body) do
     body = Map.put_new_lazy(body, "seen", fn -> List.last(Molt.Log.read(log))["id"] end)
     append(log, "loop", type, body)
+    # If this follows a code change, the conversation that made the change should hear about it.
+    if type == "error", do: Molt.Promoter.report_failure(log, body["reason"])
     :ok
   end
 
