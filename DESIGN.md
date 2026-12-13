@@ -76,9 +76,10 @@ read-only, so the node cannot change them directly either. Only a human changes
 them, by hand.
 
 - `kernel/run.sh` starts the system: the gateway, then the watchdog.
-- `kernel/gateway.exs` is a separate OS process that holds the API key, adds it
-  to model calls, and enforces a budget kept on disk where the node cannot
-  reach it. It forwards to one fixed address and serves nothing else.
+- `kernel/gateway.exs` is a separate OS process that holds the API keys, adds
+  them to model calls, and enforces a budget kept on disk where the node cannot
+  reach it. It forwards to one fixed address per provider (Anthropic's Messages
+  API, and one OpenAI-style Chat Completions API) and serves nothing else.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container. The node,
   and everything it starts, runs through it.
 - `kernel/watchdog.sh` runs as a separate OS process, outside the sandbox. It

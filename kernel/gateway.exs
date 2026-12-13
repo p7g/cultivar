@@ -7,26 +7,35 @@
 #
 # Run:  elixir kernel/gateway.exs        (kernel/run.sh does this for you)
 #
+# It speaks to two kinds of provider, and needs a key for at least one:
+#   Anthropic's Messages API, and any API that follows OpenAI's Chat Completions
+#   (OpenAI itself, DeepSeek and others).
+#
 # Environment (read by the gateway only; none of it is passed to the node):
 #   MOLT_STATE                     state directory, outside the checkout   (default ~/.molt)
-#   ANTHROPIC_API_KEY              the key, or put it in $MOLT_STATE/anthropic_key
+#   ANTHROPIC_API_KEY              Anthropic key, or put it in $MOLT_STATE/anthropic_key
+#   MOLT_GATEWAY_OPENAI_KEY        key for the OpenAI-style provider, or put it in $MOLT_STATE/openai_key
 #   MOLT_GATEWAY_LISTEN            unix:<path> or tcp:<port> on localhost  (default unix:$MOLT_STATE/run/gateway.sock)
-#   MOLT_GATEWAY_UPSTREAM          where calls are sent                    (default https://api.anthropic.com)
+#   MOLT_GATEWAY_UPSTREAM          where Messages calls are sent           (default https://api.anthropic.com)
+#   MOLT_GATEWAY_OPENAI_UPSTREAM   base URL for Chat Completions calls     (default https://api.openai.com/v1;
+#                                  for DeepSeek, https://api.deepseek.com)
 #   MOLT_GATEWAY_CALLS_PER_HOUR    model calls allowed per clock hour      (default 200)
 #   MOLT_GATEWAY_TOKENS_PER_DAY    input+output tokens allowed per UTC day (default: no limit)
 #   MOLT_GATEWAY_MODELS            comma-separated model ids allowed       (default: any)
 #   HTTPS_PROXY, SSL_CERT_FILE     honoured for the upstream connection
 #
 # Endpoints:
-#   POST /v1/messages   forwarded upstream with the key added
-#   GET  /budget        what has been used and what is allowed
+#   POST /v1/messages        forwarded to the Anthropic upstream with its key added
+#   POST /chat/completions   forwarded to the OpenAI-style upstream with its key added
+#   GET  /budget             what has been used and what is allowed
 #
 # State, in $MOLT_STATE: budget.json (counters, so limits survive a restart)
 # and usage.jsonl (one line per call).
 
 defmodule Gateway.Config do
   def state, do: Path.expand(System.get_env("MOLT_STATE") || "~/.molt")
-  def upstream, do: System.get_env("MOLT_GATEWAY_UPSTREAM") || "https://api.anthropic.com"
+  def upstream(:anthropic), do: System.get_env("MOLT_GATEWAY_UPSTREAM") || "https://api.anthropic.com"
+  def upstream(:openai), do: System.get_env("MOLT_GATEWAY_OPENAI_UPSTREAM") || "https://api.openai.com/v1"
   def calls_per_hour, do: int("MOLT_GATEWAY_CALLS_PER_HOUR") || 200
   def tokens_per_day, do: int("MOLT_GATEWAY_TOKENS_PER_DAY")
   def listen, do: System.get_env("MOLT_GATEWAY_LISTEN") || "unix:" <> Path.join(state(), "run/gateway.sock")
@@ -38,12 +47,21 @@ defmodule Gateway.Config do
     end
   end
 
-  def key do
-    with nil <- present(System.get_env("ANTHROPIC_API_KEY")),
-         nil <- present(read(Path.join(state(), "anthropic_key"))) do
-      IO.puts(:stderr, "gateway: no API key. Set ANTHROPIC_API_KEY or put the key in #{Path.join(state(), "anthropic_key")}.")
+  @doc "The keys that are configured, by provider. Stops the gateway if there are none."
+  def keys do
+    keys =
+      %{
+        anthropic: present(System.get_env("ANTHROPIC_API_KEY")) || present(read(Path.join(state(), "anthropic_key"))),
+        openai: present(System.get_env("MOLT_GATEWAY_OPENAI_KEY")) || present(read(Path.join(state(), "openai_key")))
+      }
+      |> Map.reject(fn {_provider, key} -> key == nil end)
+
+    if keys == %{} do
+      IO.puts(:stderr, "gateway: no API key. Put one in #{Path.join(state(), "anthropic_key")} or #{Path.join(state(), "openai_key")}, or set ANTHROPIC_API_KEY or MOLT_GATEWAY_OPENAI_KEY.")
       System.halt(1)
     end
+
+    keys
   end
 
   defp read(path), do: with({:ok, text} <- File.read(path), do: text, else: (_ -> nil))
@@ -118,11 +136,12 @@ defmodule Gateway do
     {:ok, _} = Application.ensure_all_started(:inets)
     {:ok, _} = Application.ensure_all_started(:ssl)
     File.mkdir_p!(Gateway.Config.state())
-    :persistent_term.put(:gateway_key, Gateway.Config.key())
+    :persistent_term.put(:gateway_keys, Gateway.Config.keys())
     proxy()
     {:ok, _} = Gateway.Budget.start_link()
     listener = listen(Gateway.Config.listen())
-    log("listening on #{Gateway.Config.listen()}, forwarding to #{Gateway.Config.upstream()}")
+    for provider <- Map.keys(:persistent_term.get(:gateway_keys)), do: log("#{provider} calls go to #{Gateway.Config.upstream(provider)}")
+    log("listening on #{Gateway.Config.listen()}")
     accept(listener)
   end
 
@@ -203,16 +222,32 @@ defmodule Gateway do
 
   defp handle(:GET, "/budget", _headers, _body), do: {200, Gateway.Budget.report()}
 
-  defp handle(:POST, "/v1/messages", headers, body) do
+  defp handle(:POST, "/v1/messages", headers, body), do: call(:anthropic, headers, body)
+  defp handle(:POST, "/chat/completions", headers, body), do: call(:openai, headers, body)
+
+  defp handle(_method, _path, _headers, _body), do: {404, error("the gateway only serves POST /v1/messages, POST /chat/completions and GET /budget")}
+
+  defp call(provider, headers, body) do
     with :ok <- no_credentials(headers),
+         {:ok, key} <- key(provider),
          {:ok, request} <- decode(body),
+         :ok <- not_streaming(request),
          :ok <- allowed_model(request["model"]),
          :ok <- reserve() do
-      forward(headers, body, request["model"])
+      forward(provider, key, headers, body, request["model"])
     end
   end
 
-  defp handle(_method, _path, _headers, _body), do: {404, error("the gateway only serves POST /v1/messages and GET /budget")}
+  defp key(provider) do
+    case :persistent_term.get(:gateway_keys) do
+      %{^provider => key} -> {:ok, key}
+      _ -> {503, error("the gateway has no key for #{provider} calls")}
+    end
+  end
+
+  # A streamed reply could not be counted against the budget here.
+  defp not_streaming(%{"stream" => true}), do: {400, error("the gateway does not forward streamed replies")}
+  defp not_streaming(_), do: :ok
 
   # The node has no business holding a key. If it sends one, something is wrong.
   defp no_credentials(headers) do
@@ -242,29 +277,45 @@ defmodule Gateway do
     end
   end
 
-  defp forward(headers, body, model) do
-    url = String.to_charlist(Gateway.Config.upstream() <> "/v1/messages")
+  defp forward(provider, key, headers, body, model) do
+    url = String.to_charlist(Gateway.Config.upstream(provider) <> path(provider))
 
-    sent =
-      [{~c"x-api-key", String.to_charlist(:persistent_term.get(:gateway_key))}] ++
-        for name <- ["anthropic-version", "anthropic-beta"], value = headers[name], do: {String.to_charlist(name), String.to_charlist(value)}
-
-    case :httpc.request(:post, {url, sent, ~c"application/json", body}, [timeout: 600_000, connect_timeout: 15_000] ++ tls(url), body_format: :binary) do
+    case :httpc.request(:post, {url, credentials(provider, key, headers), ~c"application/json", body}, [timeout: 600_000, connect_timeout: 15_000] ++ tls(url), body_format: :binary) do
       {:ok, {{_, status, _}, _headers, response}} ->
-        usage = with {:ok, %{"usage" => %{} = usage}} <- JSON.decode(response), do: usage, else: (_ -> %{})
-        tokens = usage |> Map.take(~w(input_tokens output_tokens cache_creation_input_tokens cache_read_input_tokens)) |> Map.values() |> Enum.filter(&is_integer/1) |> Enum.sum()
-        Gateway.Budget.record(tokens)
-        # With prompt caching, input_tokens counts only what was not cached, so the cache fields are logged too.
-        counts = Map.take(usage, ~w(input_tokens output_tokens cache_creation_input_tokens cache_read_input_tokens))
-        entry = Map.merge(%{"ts" => DateTime.utc_now() |> DateTime.to_iso8601(), "status" => status, "model" => model, "input_tokens" => nil, "output_tokens" => nil}, counts)
+        counts = with {:ok, %{"usage" => %{} = usage}} <- JSON.decode(response), do: counts(provider, usage), else: (_ -> %{})
+        Gateway.Budget.record(counts |> Map.values() |> Enum.filter(&is_integer/1) |> Enum.sum())
+        entry = Map.merge(%{"ts" => DateTime.utc_now() |> DateTime.to_iso8601(), "status" => status, "provider" => to_string(provider), "model" => model, "input_tokens" => nil, "output_tokens" => nil}, counts)
         File.write!(Path.join(Gateway.Config.state(), "usage.jsonl"), JSON.encode!(entry) <> "\n", [:append])
-        log("#{status} #{model} in=#{usage["input_tokens"]} cache_write=#{usage["cache_creation_input_tokens"]} cache_read=#{usage["cache_read_input_tokens"]} out=#{usage["output_tokens"]}")
+        log("#{status} #{provider} #{model} in=#{counts["input_tokens"]} cache_write=#{counts["cache_creation_input_tokens"]} cache_read=#{counts["cache_read_input_tokens"]} out=#{counts["output_tokens"]}")
         {status, response}
 
       {:error, reason} ->
         log("upstream request failed: #{inspect(reason, limit: 20)}")
         {502, error("the gateway could not reach the model API: #{inspect(reason, limit: 10)}")}
     end
+  end
+
+  defp path(:anthropic), do: "/v1/messages"
+  defp path(:openai), do: "/chat/completions"
+
+  defp credentials(:anthropic, key, headers) do
+    [{~c"x-api-key", String.to_charlist(key)}] ++
+      for name <- ["anthropic-version", "anthropic-beta"], value = headers[name], do: {String.to_charlist(name), String.to_charlist(value)}
+  end
+
+  defp credentials(:openai, key, _headers), do: [{~c"authorization", String.to_charlist("Bearer " <> key)}]
+
+  # What a call used, under the same four names for both providers, so the log
+  # reads the same and the budget adds them up the same way. In the usage log,
+  # input_tokens means tokens that were not read from a cache.
+  defp counts(:anthropic, usage), do: Map.take(usage, ~w(input_tokens output_tokens cache_creation_input_tokens cache_read_input_tokens))
+
+  defp counts(:openai, usage) do
+    details = usage["prompt_tokens_details"] || %{}
+    cached = details["cached_tokens"] || details["prompt_cache_hit_tokens"] || usage["prompt_cache_hit_tokens"] || 0
+    prompt = usage["prompt_tokens"]
+
+    %{"input_tokens" => is_integer(prompt) && is_integer(cached) && prompt - cached || prompt, "output_tokens" => usage["completion_tokens"], "cache_read_input_tokens" => cached}
   end
 
   defp tls(~c"https" ++ _) do
