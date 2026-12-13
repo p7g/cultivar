@@ -15,7 +15,8 @@ defmodule Molt.Context do
   and the frozen `kernel/INVARIANTS.md`). The notebook and the system map change
   with almost every promotion, so they are not in it: that would discard the
   prompt cache and the reasoning blocks each time. The model reads them with
-  eval, and the `code_changed` note says when to read them again.
+  eval, and the `code_changed` note says when to read them again. Keep anything
+  else that changes often out of it too.
   """
   def build(log, events) do
     {shared, specific} = system_parts(log, events)

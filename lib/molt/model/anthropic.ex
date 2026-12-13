@@ -75,6 +75,14 @@ defmodule Molt.Model.Anthropic do
   Breakpoints are added only here, on the way out; the raw blocks kept in a
   reply's `extra` never contain one. Prefixes shorter than the model's minimum
   are simply not cached by the API, which is not an error.
+
+  Keep anything that differs per loop out of `system_shared`, or the cross-loop
+  cache is lost. Keep anything that differs between the live node and the canary
+  (such as the root path) out of the whole prompt: the canary's reply must be
+  made under the same prompt (`system_sha`), or the promoting conversation loses
+  its cache on its next call. To check a change, compare
+  `cache_creation_input_tokens` and `cache_read_input_tokens` in the `extra["usage"]`
+  of the first assistant event after a promotion with the one before it.
   """
   def to_wire(%{system: system, messages: messages} = view) do
     %{
@@ -136,9 +144,8 @@ defmodule Molt.Model.Anthropic do
 
   # Replies that came from this API go back exactly as they arrived, with one
   # exception. A reasoning block is only valid under the system prompt it was
-  # made with, and this system's prompt changes whenever a promotion touches the
-  # prompt, the notebook or a module's description. Blocks made under a
-  # different prompt (or before this was recorded) are left out.
+  # made with, and this system's prompt changes only when `priv/prompt.md` is edited.
+  # Blocks made under a different prompt (or before this was recorded) are left out.
   defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra}, sha) do
     {"assistant", if(extra["system_sha"] == sha, do: content, else: without_thinking(content))}
   end

@@ -22,6 +22,12 @@ defmodule Molt.Model.OpenAI do
   API, so there are no breakpoints. The arguments of a tool call arrive as a JSON
   string and may be malformed; a call that cannot be understood becomes an eval
   that fails with an explanation, so that the model hears about it in the normal way.
+
+  Never rebuild, trim or reorder the keys of a kept raw message. A conversation
+  begun under another backend has no raw messages, so switching backends in the
+  middle of one can trigger that 400: start a new log. To try this backend for real
+  without changing the node's settings, call `complete(view, model_id: "deepseek-flash")`
+  directly; the gateway counts every call, tests included.
   """
   @behaviour Molt.Model
 
@@ -143,7 +149,8 @@ defmodule Molt.Model.OpenAI do
   defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
 
   # A 429 (rate limited) and the transient 5xx answers are tried again, up to four
-  # attempts, with a growing pause. Every other status is returned at once.
+  # attempts, with pauses of 2s, 8s and 18s, so a test that lives through a retry takes at
+  # least 2s. Every other status is returned at once.
   defp post(path, body, attempt \\ 1) do
     case request(path, JSON.encode!(body)) do
       {:ok, {{_, 200, _}, _headers, response}} ->
