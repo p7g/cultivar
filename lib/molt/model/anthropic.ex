@@ -33,8 +33,14 @@ defmodule Molt.Model.Anthropic do
   }
 
   @impl true
-  def complete(view) do
-    with {:ok, response, clean?} <- send_messages(to_wire(view)) do
+  def complete(view), do: complete(view, [])
+
+  @doc """
+  Asks for the next reply. Options: `:max_tokens` and `:model_id` override the settings for this one call,
+  which lets a check (a tiny output limit, say) run without touching the node's settings.
+  """
+  def complete(view, opts) do
+    with {:ok, response, clean?} <- send_messages(to_wire(view, opts)) do
       # Remember which system prompt this reply was made under, and whether the request was sent as built.
       # A reply's reasoning is bound to the exact prefix it was made under, so one made by the fallback
       # (which drops all reasoning) must never have its own reasoning sent later. See `wire_message/2`.
@@ -103,10 +109,10 @@ defmodule Molt.Model.Anthropic do
   `cache_creation_input_tokens` and `cache_read_input_tokens` in the `extra["usage"]`
   of the first assistant event after a promotion with the one before it.
   """
-  def to_wire(%{system: system, messages: messages} = view) do
+  def to_wire(%{system: system, messages: messages} = view, opts \\ []) do
     %{
-      "model" => Molt.Config.get(:model_id),
-      "max_tokens" => 8_192,
+      "model" => opts[:model_id] || Molt.Config.get(:model_id),
+      "max_tokens" => opts[:max_tokens] || Molt.Config.get(:max_output_tokens) || 16_000,
       "system" => system_blocks(system, view[:system_shared]),
       "tools" => [@eval_tool],
       "messages" => messages |> Enum.map(&wire_message(&1, system_sha(system))) |> merge_turns() |> mark_last_message()
@@ -152,6 +158,8 @@ defmodule Molt.Model.Anthropic do
       end
 
     extra = %{"content" => content, "stop_reason" => response["stop_reason"], "usage" => response["usage"]}
+    # The backend-neutral flag (see `Molt.Model.truncated?/1`); left out of ordinary replies.
+    extra = if response["stop_reason"] == "max_tokens", do: Map.put(extra, "truncated", true), else: extra
     %{text: text, evals: evals, extra: extra}
   end
 
@@ -169,6 +177,15 @@ defmodule Molt.Model.Anthropic do
   # The same for a reply made before the latest compaction (`stale_reasoning`, set by `Molt.Context`): it was
   # made under the whole earlier conversation, which the request no longer holds. Sending it would be refused
   # with "bound to a different conversation" and cost a call.
+  # A reply that was cut off (`extra["truncated"]`) is sent without its reasoning and without blank text: a block cut
+  # in the middle may have no valid signature, and a reply of reasoning only would leave an assistant turn with
+  # nothing the API accepts. What is left is its text, or "(empty)", and any tool calls (which are answered by
+  # failed results, so they must stay).
+  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content, "truncated" => true}}, _sha) do
+    kept = Enum.reject(without_thinking(content), &(&1["type"] == "text" and String.trim(&1["text"] || "") == ""))
+    {"assistant", if(kept == [], do: [text_block("")], else: kept)}
+  end
+
   defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra} = message, sha) do
     {"assistant", if(extra["system_sha"] == sha and message[:stale_reasoning] != true and extra["reasoning_ok"] != false, do: content, else: without_thinking(content))}
   end

@@ -28,6 +28,15 @@ defmodule Molt.Config do
   defp default(:heartbeat_ms), do: int("MOLT_HEARTBEAT_MS", 5_000)
   defp default(:max_calls_per_hour), do: int("MOLT_MAX_CALLS_PER_HOUR", 200)
   defp default(:max_steps_per_turn), do: int("MOLT_MAX_STEPS_PER_TURN", 50)
+  # The output limit (max_tokens) of a model reply; nil means "not set". The Anthropic backend needs one and
+  # sends 16000 when this is nil; the Chat Completions backend sends none. Environment: MOLT_MAX_OUTPUT_TOKENS.
+  defp default(:max_output_tokens) do
+    case System.get_env("MOLT_MAX_OUTPUT_TOKENS") do
+      nil -> nil
+      text -> String.to_integer(text)
+    end
+  end
+
   defp default(:eval_timeout_ms), do: int("MOLT_EVAL_TIMEOUT_MS", 300_000)
   defp default(:eval_max_heap_mb), do: int("MOLT_EVAL_MAX_HEAP_MB", 512)
   defp default(:subprocess_timeout_ms), do: int("MOLT_SUBPROCESS_TIMEOUT_MS", 600_000)

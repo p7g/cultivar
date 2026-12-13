@@ -297,9 +297,14 @@ defmodule Molt.Compact do
 
         case safe_complete(%{view | messages: view.messages ++ [ask]}) do
           {:ok, %{text: text} = reply} when is_binary(text) ->
-            if String.trim(text) == "" do
-              skipped(log, "the model gave no summary text", true, trigger, ids)
-            else
+            cond do
+              String.trim(text) == "" ->
+                skipped(log, "the model gave no summary text", true, trigger, ids)
+
+              Molt.Model.truncated?(reply.extra) ->
+                skipped(log, "the summary was cut off at the output limit, so it was not used", true, trigger, ids)
+
+              true ->
               covered = Enum.take(events, plan.index + 1)
 
               body = %{"summary" => String.trim(text), "covers" => plan.covers, "facts" => facts(covered), "trigger" => trigger, "requests" => ids}

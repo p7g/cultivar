@@ -14,6 +14,12 @@ defmodule Molt.Context do
 
   @max_files 40
 
+  # Starts with "[your", not "[the": the scripted model reads "[the ..." notes as the system's and skips them, this one it answers.
+  @cut_off_note "[your previous reply was cut off at the output limit, so nothing in it was run. Continue more briefly, splitting large writes across several evals.]"
+
+  @doc "The note that follows a reply cut off at the output limit."
+  def cut_off_note, do: @cut_off_note
+
   @doc """
   Returns the view of a log's events for `Molt.Model`.
 
@@ -201,7 +207,11 @@ defmodule Molt.Context do
     evals = body["evals"] || []
     reply = %{role: "assistant", text: body["text"] || "", evals: evals, extra: event["extra"] || %{}}
 
-    [reply | for(eval <- evals, do: result(eval["id"], results[eval["id"]]))]
+    # A reply cut off at the output limit is followed, where a user message would go, by a note that says so
+    # (nothing in it was run; its evals were answered with failed results). Derived from the log alone.
+    note = if Molt.Model.truncated?(reply.extra), do: [user(@cut_off_note)], else: []
+
+    [reply | for(eval <- evals, do: result(eval["id"], results[eval["id"]]))] ++ note
   end
 
   defp message(%{"type" => "eval_result"}, _), do: []

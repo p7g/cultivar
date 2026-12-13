@@ -45,6 +45,8 @@ defmodule Molt.Loop do
       nil -> Enum.any?(events, &Molt.Event.wake?/1)
       %{"type" => "eval_result"} -> true
       %{"type" => "assistant", "body" => %{"evals" => [_ | _]}} -> true
+      # Cut off at the output limit, with nothing to run: the turn goes on with one more call (see `step/2`).
+      %{"type" => "assistant", "body" => %{"evals" => []}, "extra" => %{"truncated" => true}} -> true
       %{"body" => body} -> events |> after_id(body["seen"]) |> Enum.any?(&Molt.Event.wake?/1)
     end
   end
@@ -253,6 +255,12 @@ defmodule Molt.Loop do
       n >= Molt.Config.get(:max_steps_per_turn) ->
         finish(log, "error", %{"reason" => "step limit reached"})
 
+      # A reply cut off at the output limit may hold an incomplete eval call: nothing in it is run. Its evals
+      # are answered with a failed result (this also covers a cut-off reply that arrived from a canary, or after a crash).
+      (cut = unanswered_cut_off(events)) != [] ->
+        for eval <- cut, do: record(log, eval, %{"ok" => false, "output" => "", "error" => "not run. Your reply was cut off at the output limit, so this call may be incomplete and nothing in the reply was run."})
+        Molt.Loop.step(log, n)
+
       deferred ->
         # Written down first, so a crash from here on marks them interrupted and never runs them twice.
         append(log, "loop", "evals_started", %{"assistant" => deferred["id"]})
@@ -269,8 +277,41 @@ defmodule Molt.Loop do
 
       true ->
         events = repair(log, events)
-        events = if Molt.Compact.size_due?(events), do: compact(log, events, "size"), else: events
-        think(log, events, n, false)
+
+        if cut_off_twice?(events) do
+          # The note after the first cut-off asked for a shorter reply, and the next one was cut off too: stop here, so it cannot loop.
+          finish(log, "error", %{"reason" => "the model's reply was cut off at the output limit (#{Molt.Config.get(:max_output_tokens) || "the provider's default"} tokens) twice in a row, even after being asked to continue more briefly; the turn ended. Nothing in either reply was run."})
+        else
+          events = if Molt.Compact.size_due?(events), do: compact(log, events, "size"), else: events
+          think(log, events, n, false)
+        end
+    end
+  end
+
+  # The evals of the newest reply, if it was cut off at the output limit and some of them have no result yet.
+  defp unanswered_cut_off(events) do
+    case events |> Enum.reverse() |> Enum.find(&(&1["type"] == "assistant")) do
+      %{"extra" => %{"truncated" => true}, "body" => %{"evals" => [_ | _] = evals}} ->
+        done = for %{"type" => "eval_result", "body" => body} <- events, into: MapSet.new(), do: body["id"]
+        Enum.reject(evals, &MapSet.member?(done, &1["id"]))
+
+      _ ->
+        []
+    end
+  end
+
+  # True if the two newest replies were both cut off, with no message from outside after the first. The second one
+  # is the answer to the note that followed the first, so a third call would only be more of the same.
+  defp cut_off_twice?(events) do
+    case events |> Enum.reverse() |> Enum.filter(&(&1["type"] == "assistant")) |> Enum.take(2) do
+      [%{"extra" => %{"truncated" => true}} = last, %{"extra" => %{"truncated" => true}} = previous] ->
+        _ = last
+        # A message after either of them (even after the error) is new input, to which a call is right.
+        after_previous = events |> Enum.drop_while(&(&1["id"] != previous["id"])) |> Enum.drop(1)
+        not Enum.any?(after_previous, &Molt.Event.wake?/1)
+
+      _ ->
+        false
     end
   end
 
@@ -289,7 +330,12 @@ defmodule Molt.Loop do
         # When the call began: the prompt cache's lifetime for what it read or wrote counts from here.
         extra = Map.put(reply.extra, "call_started_ms", started)
         append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => extra})
-        if reply.evals == [], do: :ok, else: run(log, reply.evals, events, n)
+        cond do
+          # Nothing from a cut-off reply is run; `step` answers its evals and carries on (or ends the turn if this is the second).
+          Molt.Model.truncated?(reply.extra) -> Molt.Loop.step(log, n + 1)
+          reply.evals == [] -> :ok
+          true -> run(log, reply.evals, events, n)
+        end
 
       # The prompt did not fit: compact and try once more.
       {:error, reason} ->
@@ -323,6 +369,9 @@ defmodule Molt.Loop do
   # The last reply, if it came from a canary and its evals have not been started.
   defp deferred(events) do
     case events |> Enum.reverse() |> Enum.find(&(&1["type"] == "assistant")) do
+      %{"body" => %{"deferred" => true, "evals" => [_ | _]}, "extra" => %{"truncated" => true}} ->
+        nil
+
       %{"id" => id, "body" => %{"deferred" => true, "evals" => [_ | _]}} = reply ->
         started = Enum.any?(events, &(&1["type"] == "evals_started" and &1["body"]["assistant"] == id))
         if started, do: nil, else: reply

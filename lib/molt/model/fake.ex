@@ -9,6 +9,8 @@ defmodule Molt.Model.Fake do
     * `eval: <code>`            -> asks for that code to be evaluated
     * `sleep: <ms>`             -> waits, then replies `slept`
     * `fail`                    -> returns an error
+    * `cutoff`                  -> a reply cut off at the output limit with nothing in it; `cutoff-twice` is cut off again after the note that follows; `cutoff-eval: <code>` is cut off with an eval call
+    * the note that follows a cut-off reply -> `continued` (or a second cut-off, see `cutoff-twice`)
     * `toolong...`              -> a "prompt is too long" error, until the view starts with a compaction summary
     * a compaction request (see `Molt.Compact`) -> a summary; `FAKE_FAIL`, `FAKE_EVAL` and `FAKE_TOO_LONG` in its focus text make it fail, ask for an eval anyway, or say the prompt is too long
     * with the `:fake_usage` setting on, every reply reports a usage (the view's characters over four)
@@ -51,6 +53,12 @@ defmodule Molt.Model.Fake do
           true -> reply("## Goal\nfake summary" <> if(instruction =~ "update", do: " (updated)", else: "") <> "\n" <> (instruction |> String.split("\n") |> Enum.filter(&(&1 =~ "FOCUS:")) |> Enum.join("\n")))
         end
 
+      # The note `Molt.Context` puts after a cut-off reply (it starts "[your", so it is the last message here).
+      %{role: "user", text: "[your previous reply was cut off" <> _} ->
+        if Enum.any?(messages, &match?(%{role: "user", text: "cutoff-twice" <> _}, &1)), do: cut_off(), else: reply("continued")
+
+      %{role: "user", text: "cutoff-eval: " <> code} -> cut_off([%{"id" => "fake-" <> Molt.Event.new_id(), "code" => code}])
+      %{role: "user", text: "cutoff" <> _} -> cut_off()
       %{role: "result", text: text} -> reply("done: " <> text)
       %{role: "user", text: "eval: " <> code} -> reply("", [%{"id" => "fake-" <> Molt.Event.new_id(), "code" => code}])
       %{role: "user", text: "sleep: " <> ms} -> (Process.sleep(String.to_integer(String.trim(ms))); reply("slept"))
@@ -61,6 +69,9 @@ defmodule Molt.Model.Fake do
       _ -> reply("echo:")
     end
   end
+
+  # A reply that stopped at the output limit: with nothing in it (it was reasoning), or with an eval call that may be incomplete.
+  defp cut_off(evals \\ []), do: {:ok, %{text: "", evals: evals, extra: %{"truncated" => true, "stop_reason" => "max_tokens"}}}
 
   defp reply(text, evals \\ []), do: {:ok, %{text: text, evals: evals, extra: %{}}}
 end

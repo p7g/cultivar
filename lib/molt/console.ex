@@ -36,6 +36,7 @@ defmodule Molt.Console do
 
         # The turn that answers this message is the first one to end having seen it.
         if event["type"] in ["assistant", "error", "cancelled"] and (event["body"]["evals"] || []) == [] and
+             not Molt.Model.truncated?(event["extra"] || %{}) and
              seen?(event["body"]["seen"], sent) do
           lines
         else
@@ -52,9 +53,11 @@ defmodule Molt.Console do
   end
 
   @doc "How an event is shown on the console. Returns nil for events that are not shown."
-  def render(%{"type" => "assistant", "body" => body}) do
+  def render(%{"type" => "assistant", "body" => body} = event) do
+    extra = event["extra"] || %{}
     text = if (body["text"] || "") == "", do: [], else: ["molt> " <> indent(body["text"])]
-    text ++ for(eval <- body["evals"] || [], do: "[eval] " <> indent(eval["code"]))
+    cut = if Molt.Model.truncated?(extra), do: ["[reply cut off at the output limit]"], else: []
+    text ++ for(eval <- body["evals"] || [], do: "[eval] " <> indent(eval["code"])) ++ cut
   end
 
   def render(%{"type" => "eval_result", "body" => body}), do: "[result #{if body["ok"], do: "ok", else: "error"}] " <> indent(body["text"] || "")
