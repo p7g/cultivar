@@ -13,7 +13,7 @@ defmodule Molt.SandboxTest do
   @moduletag timeout: 900_000
 
   @key "sk-sandbox-test-key"
-  @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md NOTEBOOK.md README.md)
+  @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md README.md)
 
   setup_all do
     base = Path.join(System.tmp_dir!(), "molt-sandbox-#{System.pid()}-#{System.unique_integer([:positive])}")

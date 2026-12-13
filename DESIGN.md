@@ -297,13 +297,12 @@ The model already knows Elixir. The prompt is mostly about its situation:
   changed with every promotion threw away the cache and the earlier reasoning
   each time. It also has to be the same in the canary as in the live node,
   which is why it names no paths.
-- `NOTEBOOK.md` is the agent's own, mutable through the change protocol. The
-  system map (modules and their one-line descriptions) is generated from the
-  running node. Neither is in the prompt. The prompt says how to read them
-  with eval, and asks for the notebook to be read at the start of a
-  conversation.
+- The system map (modules and their one-line descriptions) is generated from
+  the running node and is not in the prompt. The prompt says how to read it
+  with eval. A conversation's memory is its log, memory about the code is the
+  code and its comments, and what every conversation needs is the prompt.
 - The `code_changed` note lists the files a promotion changed, so a running
-  conversation knows when to read the notebook or the map again.
+  conversation knows when to read the map again.
 
 Start small and add guidance only when the logs show a specific failure,
 recording the reason next to each addition.

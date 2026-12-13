@@ -5,6 +5,9 @@ Application.put_env(:molt, :data_dir, data)
 Application.put_env(:molt, :backend, "fake")
 Application.put_env(:molt, :console_port, 0)
 Application.put_env(:molt, :console_socket, nil)
+# The test VM, including the one the promoter starts, inherits the host's MOLT_* variables.
+# Setting :api_socket to nil keeps every test off the real gateway. MOLT_MODEL_ID is
+# inherited too, so no test may assume a particular configured model id.
 Application.put_env(:molt, :api_socket, nil)
 Application.put_env(:molt, :root, File.cwd!())
 {:ok, _} = Application.ensure_all_started(:molt)

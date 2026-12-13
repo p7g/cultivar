@@ -12,10 +12,11 @@ defmodule Molt.Context do
   backend can cache it once for all loops.
 
   The system prompt is made only of files that change rarely (`priv/prompt.md`
-  and the frozen `kernel/INVARIANTS.md`). The notebook and the system map change
-  with almost every promotion, so they are not in it: that would discard the
-  prompt cache and the reasoning blocks each time. The model reads them with
-  eval, and the `code_changed` note says when to read them again.
+  and the frozen `kernel/INVARIANTS.md`). The system map changes
+  with almost every promotion, so it is not in it: that would discard the
+  prompt cache and the reasoning blocks each time. The model reads it with
+  eval, and the `code_changed` note says when to read it again. Keep anything
+  else that changes often out of it too.
   """
   def build(log, events) do
     {shared, specific} = system_parts(log, events)
@@ -137,15 +138,13 @@ defmodule Molt.Context do
       files when is_list(files) and files != [] ->
         {shown, rest} = Enum.split(files, @max_files)
         more = if rest == [], do: "", else: ", and #{length(rest)} more"
-        hints = Enum.join(Enum.filter([notebook_hint(files), map_hint(files)], & &1), " ")
+        hints = Enum.join(Enum.filter([map_hint(files)], & &1), " ")
         "[" <> base <> ". Files changed: " <> Enum.join(shown, ", ") <> more <> "." <> if(hints == "", do: "", else: " " <> hints) <> "]"
 
       _ ->
         "[" <> base <> "]"
     end
   end
-
-  defp notebook_hint(files), do: if("NOTEBOOK.md" in files, do: "The notebook changed: read it again.")
 
   defp map_hint(files) do
     if Enum.any?(files, &String.starts_with?(&1, "lib/")), do: "Modules may have changed: see `Molt.Context.system_map/0`."

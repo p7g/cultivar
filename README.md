@@ -71,7 +71,7 @@ replay, so start a new one after switching.
 | `~/.molt/` | the key, budget counters, usage log, gateway log | you and the gateway |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
 | `kernel/`, `mix.exs` | gateway, sandbox, watchdog, smoke test, invariants | you; read-only to the node |
-| everything else | the body: `lib/`, `priv/`, `test/`, `NOTEBOOK.md` | the node, through the promoter |
+| everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
 
 **The live checkout belongs to the node, including its git history.** Don't run
 `git` or `mix` in it from outside the sandbox: a compromised node could have
@@ -128,6 +128,5 @@ outside processes.
 kernel/     frozen: run.sh, gateway, sandbox, watchdog, smoke test, invariants.
 lib/molt/   the body: everything the agent can rewrite.
 priv/       the system prompt.
-NOTEBOOK.md the agent's own notes, which it reads at the start of a conversation.
 test/       unit, acceptance and sandbox tests.
 ```

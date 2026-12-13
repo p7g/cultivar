@@ -5,6 +5,7 @@ defmodule Molt.Eval do
   The code runs in its own process with a time limit and a heap limit, so a
   crash, a runaway loop or a memory blowup ends that process and not the node.
   Each run starts with no variables: nothing carries over between evals.
+  Output and value longer than 20,000 characters are cut in the middle.
   """
 
   @max_chars 20_000

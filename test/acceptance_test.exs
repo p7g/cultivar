@@ -12,7 +12,7 @@ defmodule Molt.AcceptanceTest do
   # Reduces a promotion result to something that prints on one line.
   @outcome ~s[ |> case do {:ok, _} -> :promoted; {:error, {tag, detail}} when is_binary(detail) -> tag; {:error, other} -> other end]
 
-  @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md NOTEBOOK.md README.md)
+  @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md README.md)
 
   setup_all do
     root = Path.join(System.tmp_dir!(), "molt-acceptance-#{System.pid()}-#{System.unique_integer([:positive])}")
