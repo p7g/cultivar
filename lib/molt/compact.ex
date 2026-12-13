@@ -37,7 +37,11 @@ defmodule Molt.Compact do
       the latest `compacted` or `compact_skipped` event, so a stale size from before a
       compaction never triggers another one, and a failed attempt is not repeated
       until a new call has reported;
-    * the model call fails because the prompt is too long: compact, retry once.
+    * the model call fails because the prompt is too long: compact, retry once;
+    * idle (trigger `"idle"`): see `Molt.Loop`. A loop that has gone quiet sets a timer for a little before
+      the prompt cache's lifetime ends, counted from the start of its last model call; if it is still idle
+      then and the last size is above `:idle_compact_floor_tokens`, it compacts, so the summary call still
+      reads the old prefix from the cache. Only if `:idle_compact` is on (default: only with `:cache_ttl` "1h").
 
   ## The cut
 
@@ -100,7 +104,36 @@ defmodule Molt.Compact do
     end)
   end
 
+  @doc """
+  The newest model call after the latest compaction attempt that reported a size, as
+  `%{size: tokens, started_ms: unix_ms}`, or nil. `started_ms` is when the call began, which
+  is when the prompt cache's lifetime for what it read or wrote began (recorded by the loop in
+  `extra["call_started_ms"]`; older events fall back to the time they were written).
+  """
+  def last_call(events) do
+    events
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1["type"] not in @resolving))
+    |> Enum.find_value(fn
+      %{"type" => "assistant", "extra" => extra} = e ->
+        if size = Molt.Model.context_size(extra), do: %{size: size, started_ms: started_ms(e)}
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp started_ms(%{"extra" => %{"call_started_ms" => ms}}) when is_integer(ms), do: ms
+
+  defp started_ms(%{"ts" => ts}) do
+    case DateTime.from_iso8601(ts) do
+      {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
+      _ -> System.os_time(:millisecond)
+    end
+  end
+
   @doc "True if the last reported size is above the `:compact_at_tokens` setting."
+
   def size_due?(events) do
     case last_size(events) do
       nil -> false

@@ -15,13 +15,24 @@ defmodule Molt.Loop do
   the model never sees it. When the loop would otherwise go idle, it appends one
   ordinary `message` per undelivered queued event, oldest first, and carries on
   with a new turn. `undelivered/1` derives what is still waiting from the log alone.
+
+  ## Idle compaction
+
+  With `:idle_compact` on, a loop that goes idle sets a timer for a little before the prompt
+  cache's lifetime ends (`:cache_ttl_ms` minus `:idle_compact_margin_ms`), counted from the start
+  of its last model call (`extra["call_started_ms"]` of the newest `assistant` event). When it
+  fires, and the loop is still idle and the last reported size is above `:idle_compact_floor_tokens`,
+  the loop compacts (trigger `"idle"`), so the summary call still reads the old prefix from the cache
+  and the next turn starts from a short context. The timer is held in memory only, as a
+  `{timer, started_ms}` pair in the state: a restarted loop sets it again if it is still in time, and
+  never does it for a call whose cache has already expired. It is cancelled when a turn starts.
   """
   use GenServer, restart: :transient
 
   def start_link(log), do: GenServer.start_link(__MODULE__, log, name: {:via, Registry, {Molt.Loops, log}})
 
   @doc "The state of a loop that has just started. Everything else lives in the log."
-  def fresh(log), do: %{log: log, task: nil, crashes: 0, stale: false}
+  def fresh(log), do: %{log: log, task: nil, crashes: 0, stale: false, idle_timer: nil}
 
   @doc """
   True if the log holds something the loop has not dealt with: a waking event
@@ -134,7 +145,69 @@ defmodule Molt.Loop do
     end
   end
 
+  # The cache is about to expire. `started_ms` says which call the timer was set for, so a timer
+  # that was overtaken by a newer call (a turn started and ended since) does nothing.
+  def handle_info({:idle_compact, started_ms}, %{task: nil, idle_timer: {_, started_ms}} = state) do
+    state = %{state | idle_timer: nil}
+    events = Molt.Log.read(state.log)
+
+    if idle?(events) and idle_due?(events) do
+      {:noreply, %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :idle_compact, [state.log])}}
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  # Nothing to do: no pending turn, no request, no follow-up waiting.
+  defp idle?(events), do: not pending?(events) and not Molt.Compact.requested?(events) and undelivered(events) == []
+
+  defp idle_due?(events) do
+    case Molt.Compact.last_call(events) do
+      %{size: size} -> size > Molt.Config.get(:idle_compact_floor_tokens)
+      nil -> false
+    end
+  end
+
+  @doc """
+  The idle compaction. Runs in a task, and looks at the log again first: if anything has happened
+  since the timer fired it does nothing.
+  """
+  def idle_compact(log) do
+    events = Molt.Log.read(log)
+    if idle?(events) and idle_due?(events), do: Molt.Compact.perform(log, events, trigger: "idle")
+    :ok
+  end
+
+  # Sets (or keeps, or clears) the idle timer, for an idle loop. The state's timer is not assumed to exist:
+  # a state built by older code does not have the key.
+  defp schedule_idle(state, events) do
+    current = Map.get(state, :idle_timer)
+
+    with true <- Molt.Config.get(:idle_compact),
+         %{started_ms: started} <- Molt.Compact.last_call(events),
+         elapsed = System.os_time(:millisecond) - started,
+         true <- elapsed < Molt.Config.get(:cache_ttl_ms),
+         true <- idle_due?(events) do
+      case current do
+        {_, ^started} ->
+          state
+
+        _ ->
+          cancel_idle(state)
+          delay = max(0, Molt.Config.get(:cache_ttl_ms) - Molt.Config.get(:idle_compact_margin_ms) - elapsed)
+          Map.put(state, :idle_timer, {Process.send_after(self(), {:idle_compact, started}, delay), started})
+      end
+    else
+      _ -> cancel_idle(state)
+    end
+  end
+
+  defp cancel_idle(state) do
+    with {timer, _} <- Map.get(state, :idle_timer), do: Process.cancel_timer(timer)
+    Map.put(state, :idle_timer, nil)
+  end
 
   # Between turns. After a code change the state is rebuilt by the current code,
   # so an old state shape never meets new code for long.
@@ -149,6 +222,7 @@ defmodule Molt.Loop do
 
     cond do
       pending?(events) or Molt.Compact.requested?(events) ->
+        state = cancel_idle(state)
         %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :step, [state.log, 0])}
 
       (queued = undelivered(events)) != [] ->
@@ -157,7 +231,7 @@ defmodule Molt.Loop do
         maybe_start(state)
 
       true ->
-        state
+        schedule_idle(state, events)
     end
   end
 
@@ -208,10 +282,13 @@ defmodule Molt.Loop do
 
   defp think(log, events, n, retried?) do
     seen = List.last(events)["id"]
+    started = System.os_time(:millisecond)
 
     case Molt.Model.complete(Molt.Context.build(log, events)) do
       {:ok, reply} ->
-        append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => reply.extra})
+        # When the call began: the prompt cache's lifetime for what it read or wrote counts from here.
+        extra = Map.put(reply.extra, "call_started_ms", started)
+        append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => extra})
         if reply.evals == [], do: :ok, else: run(log, reply.evals, events, n)
 
       # The prompt did not fit: compact and try once more.

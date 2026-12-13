@@ -38,6 +38,29 @@ defmodule Molt.Config do
   # Compact before a model call when the last reported context size is above this. Windows differ per model.
   defp default(:compact_at_tokens), do: int("MOLT_COMPACT_AT_TOKENS", 100_000)
 
+  # How long the Anthropic prompt cache keeps what it has stored: "5m" (the API's default) or "1h".
+  # With "1h" every breakpoint asks for `ttl: "1h"`, which is dearer to write but outlasts a quiet hour.
+  defp default(:cache_ttl), do: System.get_env("MOLT_CACHE_TTL") || "5m"
+  # The same lifetime in milliseconds. Derived from :cache_ttl; set directly only to test with short ones.
+  defp default(:cache_ttl_ms), do: if(get(:cache_ttl) == "1h", do: 3_600_000, else: 300_000)
+
+  # Idle compaction (see `Molt.Compact`): compact just before the cache would expire, so the summary
+  # call still reads the whole prefix at the cached price. On by default only with the "1h" lifetime
+  # (with 5 minutes it would run after every turn), and never by default for the openai backend,
+  # whose cache has no lifetime we know of. "on" or "off" in the environment.
+  defp default(:idle_compact) do
+    case System.get_env("MOLT_IDLE_COMPACT") do
+      "on" -> true
+      "off" -> false
+      _ -> get(:cache_ttl) == "1h" and get(:backend) != "openai"
+    end
+  end
+
+  # How long before the cache lifetime ends (counted from the start of the last model call) the timer fires.
+  defp default(:idle_compact_margin_ms), do: int("MOLT_IDLE_COMPACT_MARGIN_MS", 120_000)
+  # Idle compaction only happens if the last reported context size is above this.
+  defp default(:idle_compact_floor_tokens), do: int("MOLT_IDLE_COMPACT_FLOOR_TOKENS", 30_000)
+
   defp int(var, fallback) do
 
     case System.get_env(var) do

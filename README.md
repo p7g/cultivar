@@ -105,6 +105,10 @@ For the node (passed into the sandbox):
 | `MOLT_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
 | `MOLT_COMPACT_AT_TOKENS` | `100000` | compact before a model call when the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`) is above this. Set it for the model's window |
 | `MOLT_COMPACT_KEEP_TOKENS` | `20000` | how much of the newest conversation stays verbatim when compacting (estimated at 4 characters per token) |
+| `MOLT_CACHE_TTL` | `5m` | how long the Anthropic prompt cache keeps what it stores: `5m` or `1h`. With `1h` every cache breakpoint asks for `ttl: 1h` (cache writes cost more) |
+| `MOLT_IDLE_COMPACT` | `on` with `MOLT_CACHE_TTL=1h` (not for the `openai` backend), else `off` | `on` or `off`: a loop that has gone quiet compacts a little before the cache would expire, so the summary call still reads the old prefix at the cached price |
+| `MOLT_IDLE_COMPACT_MARGIN_MS` | `120000` | how long before the cache lifetime ends (counted from the start of the last model call) the idle timer fires |
+| `MOLT_IDLE_COMPACT_FLOOR_TOKENS` | `30000` | idle compaction only happens if the last reported context size is above this |
 | `MOLT_EVAL_TIMEOUT_MS` | `300000` | default time limit for an eval |
 | `MOLT_EVAL_MAX_HEAP_MB` | `512` | memory limit for an eval |
 

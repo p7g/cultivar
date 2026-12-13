@@ -7,7 +7,8 @@ defmodule Molt.Model.Anthropic do
   and sent back unchanged on later calls, which is what the API expects for
   blocks such as reasoning.
 
-  Settings (see `Molt.Config`): `:model_id`, and one of two ways to reach the API.
+  Settings (see `Molt.Config`): `:model_id`, `:cache_ttl` ("5m" or "1h": the lifetime asked of every cache breakpoint;
+  the breakdown by lifetime is in `usage.cache_creation`), and one of two ways to reach the API.
 
     * `:api_socket` — the gateway's socket file. This is the normal setup: the
       gateway holds the key and adds it, and the node never sees it.
@@ -55,7 +56,14 @@ defmodule Molt.Model.Anthropic do
     end
   end
 
-  @cache %{"type" => "ephemeral"}
+  # The breakpoint marker. Every breakpoint gets the same lifetime: the API requires longer ones to
+  # come before shorter ones, and one setting (`:cache_ttl`, "5m" or "1h") is simpler than mixing.
+  defp cache_control do
+    case Molt.Config.get(:cache_ttl) do
+      "1h" -> %{"type" => "ephemeral", "ttl" => "1h"}
+      _ -> %{"type" => "ephemeral"}
+    end
+  end
 
   @doc """
   Translates a view into a Messages API request body, with prompt caching.
@@ -99,14 +107,14 @@ defmodule Molt.Model.Anthropic do
     case String.split(system, shared, parts: 2) do
       ["", rest] ->
         rest = String.trim(rest)
-        [%{"type" => "text", "text" => shared, "cache_control" => @cache}] ++ if(rest == "", do: [], else: [%{"type" => "text", "text" => rest}])
+        [%{"type" => "text", "text" => shared, "cache_control" => cache_control()}] ++ if(rest == "", do: [], else: [%{"type" => "text", "text" => rest}])
 
       _ ->
         system_blocks(system, nil)
     end
   end
 
-  defp system_blocks(system, _), do: [%{"type" => "text", "text" => non_empty(system), "cache_control" => @cache}]
+  defp system_blocks(system, _), do: [%{"type" => "text", "text" => non_empty(system), "cache_control" => cache_control()}]
 
   # Thinking blocks cannot carry a breakpoint; use the last block that can.
   defp mark_last_message([]), do: []
@@ -118,7 +126,7 @@ defmodule Molt.Model.Anthropic do
 
     case List.last(eligible) do
       nil -> messages
-      {_, i} -> init ++ [%{last | "content" => List.update_at(blocks, i, &Map.put(&1, "cache_control", @cache))}]
+      {_, i} -> init ++ [%{last | "content" => List.update_at(blocks, i, &Map.put(&1, "cache_control", cache_control()))}]
     end
   end
 

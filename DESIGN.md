@@ -57,7 +57,7 @@ not "repair in place".
 | `Molt.Router` | Decides which log an event belongs to, and makes sure a loop is running for it. |
 | `Molt.Loop` | One per log. Reads the log, calls the model, runs evals, appends results. |
 | `Molt.Context` | Builds the prompt from a log. The log is never rewritten; context is a view. Starts from the latest `compacted` event. |
-| `Molt.Compact` | Context compaction: where to cut, the mechanical facts, the summary request, and the triggers. |
+| `Molt.Compact` | Context compaction: where to cut, the mechanical facts, the summary request, and the triggers (request, size, too long, idle). |
 | `Molt.Model` | One function that calls a model. `Anthropic` and `Fake` backends. |
 | `Molt.Eval` | Runs code in a separate process with a timeout and a heap limit. |
 | `Molt.Promoter` | The only path by which the source changes. Serialised. |
@@ -223,6 +223,18 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   after the latest `compacted` or `compact_skipped` counts, so stale sizes and failed
   attempts do not repeat. (3) A model call that fails with "prompt too long": compact and
   retry once.
+- **Idle compaction.** The Anthropic cache keeps a prefix for a limited time (`MOLT_CACHE_TTL`,
+  `5m` or `1h`, the same lifetime on every breakpoint). A summary call made while the old
+  prefix is still cached costs a fraction of one made after it expired, and a conversation that
+  has gone quiet will expire. So, with `MOLT_IDLE_COMPACT` on (default: only with `1h`, never
+  for the openai backend), a loop that goes idle sets a timer for `cache lifetime - margin`
+  (`MOLT_IDLE_COMPACT_MARGIN_MS`, default 2 minutes), counted from the start of its last model
+  call (recorded in `extra["call_started_ms"]` of the `assistant` event). When it fires, if the
+  loop is still idle (no turn, request or follow-up) and the last reported size is above
+  `MOLT_IDLE_COMPACT_FLOOR_TOKENS` (default 30000), it compacts with trigger `idle`. The timer
+  lives in the process only, which is fine: a restarted loop rebuilds it from the log, and
+  never for a call whose cache has already run out. A turn starting cancels it. Because the size
+  counts only after the latest compaction attempt, it does not repeat until a new call reports.
 - **Taint.** The log is whole, so `Molt.Trust.tainted?/1` is unchanged by compaction.
 
 ## Loops and routing
