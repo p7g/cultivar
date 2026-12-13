@@ -24,13 +24,15 @@ defmodule Molt.GatewayTest do
   end
 
   test "counts calls and tokens, on disk and in the usage log", ctx do
-    start_gateway(ctx, upstream(200, %{"content" => [], "usage" => %{"input_tokens" => 100, "output_tokens" => 20}}))
+    reported = %{"input_tokens" => 100, "output_tokens" => 20, "cache_creation_input_tokens" => 30, "cache_read_input_tokens" => 50}
+    start_gateway(ctx, upstream(200, %{"content" => [], "usage" => reported}))
     for _ <- 1..2, do: assert({200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"}))
 
-    assert {200, %{"calls_this_hour" => 2, "calls_per_hour" => 200, "tokens_today" => 240, "tokens_per_day" => nil}} = get(ctx.socket, "/budget")
-    assert %{"calls" => 2, "tokens" => 240} = Path.join(ctx.state, "budget.json") |> File.read!() |> JSON.decode!()
+    # Cached tokens count towards the budget too: they are still tokens the node caused to be processed.
+    assert {200, %{"calls_this_hour" => 2, "calls_per_hour" => 200, "tokens_today" => 400, "tokens_per_day" => nil}} = get(ctx.socket, "/budget")
+    assert %{"calls" => 2, "tokens" => 400} = Path.join(ctx.state, "budget.json") |> File.read!() |> JSON.decode!()
     usage = Path.join(ctx.state, "usage.jsonl") |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
-    assert [%{"status" => 200, "model" => "m", "input_tokens" => 100, "output_tokens" => 20}, _] = usage
+    assert [%{"status" => 200, "model" => "m", "input_tokens" => 100, "output_tokens" => 20, "cache_creation_input_tokens" => 30, "cache_read_input_tokens" => 50}, _] = usage
   end
 
   test "refuses calls past the hourly limit, and the limit survives a restart", ctx do

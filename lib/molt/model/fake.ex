@@ -35,5 +35,8 @@ defmodule Molt.Model.Fake do
   @impl true
   def ping, do: :ok
 
+  @impl true
+  def probe(_view), do: :ok
+
   defp reply(text, evals \\ []), do: {:ok, %{text: text, evals: evals, extra: %{}}}
 end
