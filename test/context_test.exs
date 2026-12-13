@@ -72,7 +72,7 @@ defmodule Molt.ContextTest do
            ] = Enum.map(Molt.Context.messages(events), & &1.text)
   end
 
-  test "the system prompt carries the prompt, the invariants and the loop's facts, but not the notebook or the map" do
+  test "the system prompt carries the prompt, the invariants and the loop's facts, but not the map" do
     system = Molt.Context.system("some-log", [ev("message", %{"text" => "x"})])
     assert system =~ "You are molt"
     assert system =~ "Source changes go through `Molt.Promoter` only"
@@ -81,17 +81,14 @@ defmodule Molt.ContextTest do
     assert system =~ "- tainted: false"
     refute system =~ "- root:"
 
-    # Only a pointer to the notebook and the map, with how to read them.
-    assert system =~ "## The notebook and the system map"
-    assert system =~ "NOTEBOOK.md"
+    # Only a pointer to the map, with how to read it.
+    assert system =~ "## The system map"
     assert system =~ "Molt.Context.system_map/0"
-    assert system =~ "read it"
     refute system =~ "# System map"
     refute system =~ "- Molt.Log: Append-only"
-    refute system =~ File.read!(Path.join(Molt.Config.get(:root), "NOTEBOOK.md")) |> String.trim()
   end
 
-  test "the shared system prompt does not change with the notebook or with the modules" do
+  test "the shared system prompt does not change when the modules change" do
     original = Application.fetch_env(:molt, :root)
     root = Path.join(System.tmp_dir!(), "molt-ctx-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(root, "priv"))
@@ -101,10 +98,10 @@ defmodule Molt.ContextTest do
 
     try do
       Application.put_env(:molt, :root, root)
-      File.write!(Path.join(root, "NOTEBOOK.md"), "one lesson")
       {before, _} = Molt.Context.system_parts("l", [])
-      File.write!(Path.join(root, "NOTEBOOK.md"), "one lesson\n- and another")
       {later, _} = Molt.Context.system_parts("l", [])
+      # The shared part is made of the two files only, so no module's documentation is in it.
+      for line <- String.split(Molt.Context.system_map(), "\n"), do: refute(before =~ line)
       assert before == later
       assert before == "prompt\n\ninvariants"
     after
@@ -117,19 +114,17 @@ defmodule Molt.ContextTest do
     end
   end
 
-  test "the code_changed note lists the changed files and says what to read again" do
+  test "the code_changed note lists the changed files and says when to read the map again" do
     note = fn body -> Molt.Context.messages([ev("code_changed", body, "promoter")]) |> hd() |> Map.fetch!(:text) end
 
     assert note.(%{"summary" => "s", "commit" => "c", "files" => ["test/a_test.exs"]}) ==
              "[the system's code changed: s (c). Files changed: test/a_test.exs.]"
 
-    text = note.(%{"summary" => "s", "commit" => "c", "files" => ["NOTEBOOK.md", "lib/molt/x.ex"]})
-    assert text =~ "Files changed: NOTEBOOK.md, lib/molt/x.ex."
-    assert text =~ "The notebook changed: read it again."
+    text = note.(%{"summary" => "s", "commit" => "c", "files" => ["README.md", "lib/molt/x.ex"]})
+    assert text =~ "Files changed: README.md, lib/molt/x.ex."
     assert text =~ "Molt.Context.system_map/0"
 
     only_lib = note.(%{"summary" => "s", "commit" => "c", "files" => ["lib/molt/x.ex"]})
-    refute only_lib =~ "notebook"
     assert only_lib =~ "system_map"
   end
 
