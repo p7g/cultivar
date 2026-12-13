@@ -123,6 +123,9 @@ For the kernel (never passed to the node):
 | `MOLT_GATEWAY_CALLS_PER_HOUR` | `200` | model calls allowed per hour |
 | `MOLT_GATEWAY_TOKENS_PER_DAY` | no limit | input plus output tokens allowed per day |
 | `MOLT_GATEWAY_MODELS` | any | comma-separated model ids the node may use |
+| `MOLT_GATEWAY_TOOLS` | none | kinds of provider-run tool the node may ask for, such as `web_search,web_fetch`. By default the gateway refuses every tool the provider would run itself, because it is a way out of the sandbox |
+| `MOLT_GATEWAY_BETAS` | none | `anthropic-beta` values the node may send |
+| `MOLT_GATEWAY_FIELDS` | none | extra top-level request fields the node may send, beyond the ones the gateway knows |
 | `MOLT_SANDBOX` | `on` | `on` or `off` |
 | `MOLT_SANDBOX_RO` | none | extra read-only directories, `:`-separated; needed if your Elixir comes from shims under your home directory, e.g. `$HOME/.asdf` |
 
