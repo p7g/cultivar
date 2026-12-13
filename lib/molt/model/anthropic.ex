@@ -1,0 +1,136 @@
+defmodule Molt.Model.Anthropic do
+  @moduledoc """
+  The Anthropic Messages API backend, over plain `:httpc`.
+
+  `to_wire/1` and `from_wire/1` are the only places that know the provider's
+  format. The raw content blocks of each reply are kept in the reply's `extra`
+  and sent back unchanged on later calls, which is what the API expects for
+  blocks such as reasoning.
+
+  Settings: `:api_base`, `:api_key`, `:model_id` (see `Molt.Config`). With no
+  key set, no key header is sent, which is how the node will talk to a local
+  gateway that holds the key.
+  """
+  @behaviour Molt.Model
+
+  @eval_tool %{
+    "name" => "eval",
+    "description" =>
+      "Evaluate Elixir code inside the running molt node and return its output and value. " <>
+        "Each call starts with no variables.",
+    "input_schema" => %{
+      "type" => "object",
+      "properties" => %{
+        "code" => %{"type" => "string", "description" => "Elixir code to evaluate."},
+        "timeout_s" => %{"type" => "integer", "description" => "Time limit in seconds. Defaults to 300."}
+      },
+      "required" => ["code"]
+    }
+  }
+
+  @impl true
+  def complete(view) do
+    with {:ok, response} <- post("/v1/messages", to_wire(view)), do: {:ok, from_wire(response)}
+  end
+
+  @impl true
+  def ping do
+    view = %{system: "Reply with the single word ok.", messages: [%{role: "user", text: "ping"}]}
+    body = view |> to_wire() |> Map.put("max_tokens", 16) |> Map.delete("tools")
+
+    case post("/v1/messages", body) do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  @doc "Translates a view into a Messages API request body."
+  def to_wire(%{system: system, messages: messages}) do
+    %{
+      "model" => Molt.Config.get(:model_id),
+      "max_tokens" => 8_192,
+      "system" => system,
+      "tools" => [@eval_tool],
+      "messages" => messages |> Enum.map(&wire_message/1) |> merge_turns()
+    }
+  end
+
+  @doc "Translates a Messages API response into a reply."
+  def from_wire(%{"content" => content} = response) do
+    text = for(%{"type" => "text", "text" => text} <- content, do: text) |> Enum.join("\n")
+
+    evals =
+      for %{"type" => "tool_use", "name" => "eval", "id" => id, "input" => input} <- content do
+        %{"id" => id, "code" => input["code"] || ""}
+        |> then(&if(is_integer(input["timeout_s"]), do: Map.put(&1, "timeout_s", input["timeout_s"]), else: &1))
+      end
+
+    extra = %{"content" => content, "stop_reason" => response["stop_reason"], "usage" => response["usage"]}
+    %{text: text, evals: evals, extra: extra}
+  end
+
+  defp wire_message(%{role: "user", text: text}), do: {"user", [text_block(text)]}
+
+  defp wire_message(%{role: "result", id: id, ok: ok, text: text}) do
+    {"user", [%{"type" => "tool_result", "tool_use_id" => id, "content" => non_empty(text), "is_error" => not ok}]}
+  end
+
+  # Replies that came from this API go back exactly as they arrived.
+  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content}}), do: {"assistant", content}
+
+  defp wire_message(%{role: "assistant", text: text, evals: evals}) do
+    uses = for eval <- evals, do: %{"type" => "tool_use", "id" => eval["id"], "name" => "eval", "input" => Map.take(eval, ["code", "timeout_s"])}
+    {"assistant", if(text == "" and uses != [], do: uses, else: [text_block(text) | uses])}
+  end
+
+  # The API wants alternating turns, with tool results first in a user turn.
+  defp merge_turns(turns) do
+    turns
+    |> Enum.chunk_by(fn {role, _} -> role end)
+    |> Enum.map(fn [{role, _} | _] = chunk ->
+      blocks = Enum.flat_map(chunk, fn {_, blocks} -> blocks end)
+      {results, rest} = Enum.split_with(blocks, &(&1["type"] == "tool_result"))
+      %{"role" => role, "content" => results ++ rest}
+    end)
+  end
+
+  defp text_block(text), do: %{"type" => "text", "text" => non_empty(text)}
+  defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
+
+  defp post(path, body, attempt \\ 1) do
+    url = String.to_charlist(Molt.Config.get(:api_base) <> path)
+    key = Molt.Config.get(:api_key)
+    headers = [{~c"anthropic-version", ~c"2023-06-01"}] ++ if(key, do: [{~c"x-api-key", String.to_charlist(key)}], else: [])
+    request = {url, headers, ~c"application/json", JSON.encode!(body)}
+    http_opts = [timeout: 600_000, connect_timeout: 15_000] ++ tls(url)
+
+    case :httpc.request(:post, request, http_opts, body_format: :binary) do
+      {:ok, {{_, 200, _}, _headers, response}} ->
+        {:ok, JSON.decode!(response)}
+
+      {:ok, {{_, status, _}, _headers, _response}} when status in [429, 500, 502, 503, 529] and attempt < 4 ->
+        Process.sleep(attempt * attempt * 2_000)
+        post(path, body, attempt + 1)
+
+      {:ok, {{_, status, _}, _headers, response}} ->
+        {:error, {:http, status, response}}
+
+      {:error, reason} ->
+        {:error, {:request_failed, reason}}
+    end
+  end
+
+  # :httpc does not verify certificates unless told to.
+  defp tls(~c"https" ++ _) do
+    [
+      ssl: [
+        verify: :verify_peer,
+        cacerts: :public_key.cacerts_get(),
+        depth: 4,
+        customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+      ]
+    ]
+  end
+
+  defp tls(_), do: []
+end

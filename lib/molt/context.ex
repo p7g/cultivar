@@ -1,0 +1,116 @@
+defmodule Molt.Context do
+  @moduledoc """
+  Builds what the model sees from a log. The log is never rewritten; if the
+  prompt needs to be shorter or different, this is the function to change.
+  """
+
+  @doc "Returns the view (`%{system: _, messages: _}`) of a log's events for `Molt.Model`."
+  def build(log, events) do
+    %{system: system(log, events), messages: messages(events)}
+  end
+
+  @doc "The system prompt for a loop."
+  def system(log, events) do
+    root = Molt.Config.get(:root)
+
+    [
+      read(root, "priv/prompt.md"),
+      "# Invariants\n\n" <> read(root, "kernel/INVARIANTS.md"),
+      read(root, "NOTEBOOK.md"),
+      "# System map\n\nGenerated from the running node.\n\n" <> system_map(),
+      "# This loop\n\n- log: #{log}\n- root: #{root}\n- tainted: #{Molt.Trust.tainted?(events)}" <>
+        if(Molt.Trust.tainted?(events), do: " (eval is disabled for this loop)", else: "")
+    ]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+  end
+
+  @doc "One line per module in the node: its name and the first sentence of its documentation."
+  def system_map do
+    for module <- modules() do
+      "- #{inspect(module)}: #{summary(module)}"
+    end
+    |> Enum.join("\n")
+  end
+
+  defp summary(module) do
+    case Code.fetch_docs(module) do
+      {:docs_v1, _, _, _, %{"en" => doc}, _, _} ->
+        paragraph = doc |> String.split("\n\n", parts: 2) |> hd() |> String.replace(~r/\s+/, " ") |> String.trim()
+
+        case Regex.run(~r/^.*?\.(?=\s|$)/, paragraph) do
+          [sentence] -> sentence
+          nil -> paragraph
+        end
+
+      _ ->
+        ""
+    end
+  end
+
+  @doc "The system's own modules, read from the compiled files on disk."
+  def modules do
+    Path.join(:code.lib_dir(:molt), "ebin/Elixir.Molt*.beam")
+    |> Path.wildcard()
+    |> Enum.map(&(&1 |> Path.basename(".beam") |> String.to_atom()))
+    |> Enum.sort()
+  end
+
+  @doc """
+  Turns events into messages, in the order the model experienced them, which is
+  not always the order of the log:
+
+    * A reply records `seen`, the last event it had read. Anything appended
+      between that event and the reply arrived while the model was thinking, so
+      it is shown after the reply, not before it.
+    * Each eval result is placed directly after the reply that asked for it. An
+      eval with no recorded result is shown as interrupted.
+  """
+  def messages(events) do
+    results = for %{"type" => "eval_result", "body" => body} <- events, into: %{}, do: {body["id"], body}
+    index = events |> Enum.with_index() |> Map.new(fn {event, i} -> {event["id"], i} end)
+
+    events
+    |> Enum.with_index()
+    |> Enum.sort_by(fn {event, i} ->
+      case index[event["body"]["seen"]] do
+        nil -> {i, 0, i}
+        seen -> {seen, 1, i}
+      end
+    end)
+    |> Enum.flat_map(fn {event, _} -> message(event, results) end)
+  end
+
+  defp message(%{"type" => "assistant", "body" => body} = event, results) do
+    evals = body["evals"] || []
+    reply = %{role: "assistant", text: body["text"] || "", evals: evals, extra: event["extra"] || %{}}
+
+    [reply | for(eval <- evals, do: result(eval["id"], results[eval["id"]]))]
+  end
+
+  defp message(%{"type" => "eval_result"}, _), do: []
+  defp message(%{"type" => "cancel"}, _), do: []
+  defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
+  defp message(%{"type" => "message", "source" => source, "body" => body}, _), do: [user("[message from #{source}]\n#{text(body)}")]
+  defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]
+  defp message(%{"type" => "code_changed", "body" => body}, _), do: [user("[the system's code changed: #{body["summary"]} (#{body["commit"]})]")]
+  defp message(%{"type" => "cancelled"}, _), do: [user("[the previous turn was cancelled]")]
+  defp message(%{"type" => "error", "body" => body}, _), do: [user("[the previous turn ended with an error: #{body["reason"]}]")]
+  # Unknown event types are skipped, so newer writers do not break older readers.
+  defp message(_, _), do: []
+
+  defp result(id, nil), do: %{role: "result", id: id, ok: false, text: "This eval was interrupted before it finished. Its effects are unknown."}
+  defp result(id, body), do: %{role: "result", id: id, ok: body["ok"] == true, text: body["text"] || ""}
+
+  defp user(text), do: %{role: "user", text: text}
+
+  defp text(%{"text" => text}) when is_binary(text), do: text
+  defp text(body), do: JSON.encode!(body)
+
+  defp read(root, file) do
+    case File.read(Path.join(root, file)) do
+      {:ok, text} -> String.trim(text)
+      _ -> ""
+    end
+  end
+end

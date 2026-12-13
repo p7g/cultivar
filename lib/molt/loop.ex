@@ -1,0 +1,178 @@
+defmodule Molt.Loop do
+  @moduledoc """
+  One conversation. A loop owns a log id: it wakes when the log gains an event
+  worth answering, asks the model, runs any evals, and appends what happened.
+
+  The process holds nothing that is not in the log. Whether there is work to do
+  is computed from the log by `pending?/1`, so a loop can be killed at any point
+  and a new one will carry on correctly.
+  """
+  use GenServer, restart: :transient
+
+  def start_link(log), do: GenServer.start_link(__MODULE__, log, name: {:via, Registry, {Molt.Loops, log}})
+
+  @doc "The state of a loop that has just started. Everything else lives in the log."
+  def fresh(log), do: %{log: log, task: nil, crashes: 0, stale: false}
+
+  @doc """
+  True if the log holds something the loop has not dealt with: a waking event
+  that the last finished turn had not seen, or a turn that was cut off midway.
+  """
+  def pending?(events) do
+    last = events |> Enum.reverse() |> Enum.find(&(&1["type"] in ["assistant", "eval_result", "error", "cancelled"]))
+
+    case last do
+      nil -> Enum.any?(events, &Molt.Event.wake?/1)
+      %{"type" => "eval_result"} -> true
+      %{"type" => "assistant", "body" => %{"evals" => [_ | _]}} -> true
+      %{"body" => body} -> events |> after_id(body["seen"]) |> Enum.any?(&Molt.Event.wake?/1)
+    end
+  end
+
+  defp after_id(events, nil), do: events
+
+  defp after_id(events, id) do
+    case Enum.split_while(events, &(&1["id"] != id)) do
+      {_, [_seen | rest]} -> rest
+      {all, []} -> all
+    end
+  end
+
+  @impl true
+  def init(log) do
+    Molt.Log.subscribe(log)
+    {:ok, fresh(log), {:continue, :check}}
+  end
+
+  @impl true
+  def handle_continue(:check, state), do: {:noreply, maybe_start(state)}
+
+  @impl true
+  def handle_info({:event, %{"type" => "cancel"}}, %{task: %Task{} = task} = state) do
+    # A kill cannot be trapped, and it takes a running eval down with it through the link.
+    Process.demonitor(task.ref, [:flush])
+    Process.exit(task.pid, :kill)
+    finish(state.log, "cancelled", %{})
+    {:noreply, boundary(%{state | task: nil})}
+  end
+
+  def handle_info({:event, %{"type" => "code_changed"}}, state), do: {:noreply, boundary(%{state | stale: true})}
+
+  def handle_info({:event, event}, state) do
+    {:noreply, if(Molt.Event.wake?(event), do: maybe_start(state), else: state)}
+  end
+
+  # The turn finished.
+  def handle_info({ref, _result}, %{task: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, boundary(%{state | task: nil, crashes: 0})}
+  end
+
+  # The turn died. Its progress is in the log, so try again from there, a few times.
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
+    state = %{state | task: nil, crashes: state.crashes + 1}
+
+    if state.crashes >= 3 do
+      finish(state.log, "error", %{"reason" => "the turn crashed #{state.crashes} times: #{inspect(reason, limit: 20)}"})
+      {:noreply, boundary(%{state | crashes: 0})}
+    else
+      {:noreply, maybe_start(state)}
+    end
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # Between turns. After a code change the state is rebuilt by the current code,
+  # so an old state shape never meets new code for long.
+  defp boundary(%{task: nil, stale: true} = state), do: maybe_start(%{Molt.Loop.fresh(state.log) | crashes: state.crashes})
+  defp boundary(state), do: maybe_start(state)
+
+  defp maybe_start(%{task: nil} = state) do
+    if pending?(Molt.Log.read(state.log)) do
+      %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :step, [state.log, 0])}
+    else
+      state
+    end
+  end
+
+  defp maybe_start(state), do: state
+
+  @doc """
+  One step of a turn: read the log, ask the model, run its evals. Runs in a task.
+
+  It calls itself through the module name, so each step runs the newest loaded
+  version of this code even when a promotion happens mid-turn.
+  """
+  def step(log, n) do
+    events = repair(log, Molt.Log.read(log))
+    seen = List.last(events)["id"]
+
+    if n >= Molt.Config.get(:max_steps_per_turn) do
+      finish(log, "error", %{"reason" => "step limit reached", "seen" => seen})
+    else
+      case Molt.Model.complete(Molt.Context.build(log, events)) do
+        {:ok, reply} ->
+          body = %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}
+          append(log, "model", "assistant", body, %{"extra" => reply.extra})
+
+          if reply.evals == [] do
+            :ok
+          else
+            tainted = Molt.Trust.tainted?(events)
+            for eval <- reply.evals, do: record(log, eval, evaluate(eval, tainted))
+            Molt.Loop.step(log, n + 1)
+          end
+
+        {:error, reason} ->
+          finish(log, "error", %{"reason" => inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
+      end
+    end
+  end
+
+  defp evaluate(_eval, true) do
+    %{"ok" => false, "output" => "", "error" => "refused: this loop has read untrusted content, so eval is disabled for it"}
+  end
+
+  defp evaluate(eval, false) do
+    timeout = if is_integer(eval["timeout_s"]), do: eval["timeout_s"] * 1_000, else: nil
+    Molt.Eval.run(eval["code"], timeout: timeout)
+  end
+
+  defp record(log, eval, result) do
+    append(log, "eval", "eval_result", Map.merge(result, %{"id" => eval["id"], "text" => Molt.Eval.render(result)}))
+  end
+
+  # A turn that died mid-eval leaves requests without results. They are not
+  # re-run, since they may already have had effects; they are marked instead.
+  defp repair(log, events) do
+    done = for %{"type" => "eval_result", "body" => body} <- events, into: MapSet.new(), do: body["id"]
+
+    open =
+      for %{"type" => "assistant", "body" => %{"evals" => evals}} <- events,
+          eval <- evals,
+          not MapSet.member?(done, eval["id"]),
+          do: eval
+
+    case open do
+      [] ->
+        events
+
+      _ ->
+        interrupted = %{"ok" => false, "output" => "", "error" => "interrupted before it finished; its effects are unknown"}
+        for eval <- open, do: record(log, eval, interrupted)
+        Molt.Log.read(log)
+    end
+  end
+
+  # Ends a turn without a final reply. `seen` marks what the turn had read.
+  defp finish(log, type, body) do
+    body = Map.put_new_lazy(body, "seen", fn -> List.last(Molt.Log.read(log))["id"] end)
+    append(log, "loop", type, body)
+    :ok
+  end
+
+  defp append(log, source, type, body, attrs \\ %{}) do
+    {:ok, event} = Molt.Log.append(Molt.Event.new(log, source, type, body, attrs))
+    event
+  end
+end

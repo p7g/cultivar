@@ -1,0 +1,54 @@
+# The suite runs against a throwaway data directory and the fake model.
+# The OS pid keeps suites running at the same time, such as the ones the promoter starts, apart.
+data = Path.join(System.tmp_dir!(), "molt-test-#{System.pid()}-#{System.unique_integer([:positive])}")
+Application.put_env(:molt, :data_dir, data)
+Application.put_env(:molt, :backend, "fake")
+Application.put_env(:molt, :console_port, 0)
+Application.put_env(:molt, :root, File.cwd!())
+{:ok, _} = Application.ensure_all_started(:molt)
+
+defmodule T do
+  @moduledoc "Helpers shared by the tests."
+
+  def log, do: "test:" <> Molt.Event.new_id()
+
+  def message(log, text, source \\ "console") do
+    {:ok, event} = Molt.Router.deliver(%{"log" => log, "source" => source, "type" => "message", "body" => %{"text" => text}})
+    event
+  end
+
+  @doc "Polls the log until `fun` returns something truthy for its events, and returns that."
+  def await(log, fun, timeout \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    poll(log, fun, deadline)
+  end
+
+  defp poll(log, fun, deadline) do
+    events = Molt.Log.read(log)
+
+    cond do
+      result = fun.(events) -> result
+      System.monotonic_time(:millisecond) > deadline -> ExUnit.Assertions.flunk("timed out; log was:\n" <> inspect(summary(events), pretty: true))
+      true -> (Process.sleep(20); poll(log, fun, deadline))
+    end
+  end
+
+  def summary(events), do: Enum.map(events, &{&1["source"], &1["type"], &1["body"]["text"] || &1["body"]["reason"]})
+  def texts(events), do: for(%{"type" => "assistant", "body" => %{"text" => text, "evals" => []}} <- events, do: text)
+  def types(events), do: Enum.map(events, & &1["type"])
+
+  def with_env(key, value, fun) do
+    Application.put_env(:molt, key, value)
+    try do
+      fun.()
+    after
+      Application.delete_env(:molt, key)
+    end
+  end
+end
+
+ExUnit.after_suite(fn _ ->
+  Application.stop(:molt)
+  File.rm_rf!(data)
+end)
+ExUnit.start(exclude: [:acceptance], capture_log: true)

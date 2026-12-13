@@ -1,0 +1,36 @@
+defmodule Molt.Config do
+  @moduledoc "Runtime settings: application env first, then environment variables, then defaults."
+
+  @doc "Returns the value of a setting."
+  def get(key) do
+    case Application.fetch_env(:molt, key) do
+      {:ok, value} -> value
+      :error -> default(key)
+    end
+  end
+
+  # The directory holding the source checkout the node runs from.
+  defp default(:root), do: Path.expand(System.get_env("MOLT_ROOT") || File.cwd!())
+  # Logs, worktrees and the heartbeat file.
+  defp default(:data_dir), do: Path.expand(System.get_env("MOLT_DATA") || "data", get(:root))
+  # "anthropic" or "fake".
+  defp default(:backend), do: System.get_env("MOLT_BACKEND") || "anthropic"
+  defp default(:model_id), do: System.get_env("MOLT_MODEL_ID") || "claude-sonnet-5-5"
+  defp default(:api_base), do: System.get_env("MOLT_API_BASE") || "https://api.anthropic.com"
+  defp default(:api_key), do: System.get_env("ANTHROPIC_API_KEY")
+  # 0 turns the console off.
+  defp default(:console_port), do: int("MOLT_CONSOLE_PORT", 4040)
+  defp default(:heartbeat_ms), do: int("MOLT_HEARTBEAT_MS", 5_000)
+  defp default(:max_calls_per_hour), do: int("MOLT_MAX_CALLS_PER_HOUR", 200)
+  defp default(:max_steps_per_turn), do: int("MOLT_MAX_STEPS_PER_TURN", 50)
+  defp default(:eval_timeout_ms), do: int("MOLT_EVAL_TIMEOUT_MS", 300_000)
+  defp default(:eval_max_heap_mb), do: int("MOLT_EVAL_MAX_HEAP_MB", 512)
+  defp default(:subprocess_timeout_ms), do: int("MOLT_SUBPROCESS_TIMEOUT_MS", 600_000)
+
+  defp int(var, fallback) do
+    case System.get_env(var) do
+      nil -> fallback
+      text -> String.to_integer(text)
+    end
+  end
+end

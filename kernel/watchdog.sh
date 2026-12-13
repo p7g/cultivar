@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# The watchdog. Kernel file: the promoter refuses changes to it.
+#
+# Runs outside the node, as its own OS process. It starts the node and watches
+# the heartbeat file the node writes while it is healthy. If the node exits or
+# the heartbeat goes stale, it restarts the node. If the checked-out source is
+# not the commit tagged `last-good`, it first puts the source back to that
+# commit, keeping the rejected commit under a tag so nothing is lost.
+#
+# Usage: kernel/watchdog.sh          (from anywhere; Ctrl-C stops the node too)
+#
+# Environment:
+#   MOLT_DATA               data directory            (default: <root>/data)
+#   MOLT_WATCHDOG_STALE_S   heartbeat age that counts as dead   (default 30)
+#   MOLT_WATCHDOG_GRACE_S   time allowed to boot and compile    (default 180)
+#   MOLT_WATCHDOG_POLL_S    how often to look                   (default 2)
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export MOLT_ROOT="$ROOT"
+export MOLT_DATA="${MOLT_DATA:-$ROOT/data}"
+STALE="${MOLT_WATCHDOG_STALE_S:-30}"
+GRACE="${MOLT_WATCHDOG_GRACE_S:-180}"
+POLL="${MOLT_WATCHDOG_POLL_S:-2}"
+HEARTBEAT="$MOLT_DATA/heartbeat"
+NODE=""
+STARTED=0
+FAILS=0
+
+cd "$ROOT" || exit 1
+mkdir -p "$MOLT_DATA"
+
+say() { echo "[watchdog $(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$MOLT_DATA/watchdog.log"; }
+
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
+# A sleep that a signal can interrupt, so stopping the watchdog never has to wait one out.
+nap() { sleep "$1" & wait $!; }
+
+start() {
+  rm -f "$HEARTBEAT"
+  mix run --no-halt >>"$MOLT_DATA/node.log" 2>&1 &
+  NODE=$!
+  echo "$NODE" >"$MOLT_DATA/node.pid"
+  STARTED=$(date +%s)
+  say "started node (pid $NODE) at $(git rev-parse --short HEAD)"
+}
+
+stop() {
+  [ -n "$NODE" ] || return 0
+  kill "$NODE" 2>/dev/null
+  for _ in 1 2 3 4 5; do kill -0 "$NODE" 2>/dev/null || break; sleep 1; done
+  kill -9 "$NODE" 2>/dev/null
+  wait "$NODE" 2>/dev/null
+  NODE=""
+}
+
+# Put the source back to the last commit known to run, if it has moved off it.
+revert() {
+  git rev-parse -q --verify refs/tags/last-good >/dev/null || return 0
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  if [ -n "$(git status --porcelain)" ]; then
+    git stash push -u -q -m "watchdog $stamp" && say "stashed uncommitted changes as 'watchdog $stamp'"
+  fi
+  if [ "$(git rev-parse HEAD)" != "$(git rev-parse 'last-good^{commit}')" ]; then
+    git tag "rejected-$stamp" HEAD
+    git reset -q --hard last-good
+    say "reset the source to last-good ($(git rev-parse --short HEAD)); the previous commit is tagged rejected-$stamp"
+  fi
+}
+
+fail() {
+  say "$1"
+  stop
+  revert
+  FAILS=$((FAILS + 1))
+  if [ "$FAILS" -gt 1 ]; then
+    pause=$((FAILS * 5)); [ "$pause" -gt 60 ] && pause=60
+    say "failure $FAILS in a row; waiting ${pause}s before restarting"
+    nap "$pause"
+  fi
+  start
+}
+
+healthy() {
+  FAILS=0
+  # The first healthy run of a fresh checkout defines last-good.
+  git rev-parse -q --verify refs/tags/last-good >/dev/null || { git tag last-good HEAD && say "tagged $(git rev-parse --short HEAD) as last-good"; }
+}
+
+trap 'say "stopping"; stop; exit 0' INT TERM
+
+start
+while nap "$POLL"; do
+  now=$(date +%s)
+  if ! kill -0 "$NODE" 2>/dev/null; then
+    fail "the node exited"
+  elif [ -f "$HEARTBEAT" ]; then
+    if [ $((now - $(mtime "$HEARTBEAT"))) -gt "$STALE" ]; then
+      fail "the heartbeat is more than ${STALE}s old"
+    else
+      healthy
+    fi
+  elif [ $((now - STARTED)) -gt "$GRACE" ]; then
+    fail "no heartbeat ${GRACE}s after starting"
+  fi
+done
