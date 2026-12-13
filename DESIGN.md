@@ -80,6 +80,15 @@ them, by hand.
   them to model calls, and enforces a budget kept on disk where the node cannot
   reach it. It forwards to one fixed address per provider (Anthropic's Messages
   API, and one OpenAI-style Chat Completions API) and serves nothing else.
+  It also decides what a model request may contain. A request can ask the
+  provider to act for the node: search the web, fetch an address, connect to
+  another server, run code, load an image from a URL. The sandbox cannot see
+  any of that. So the gateway forwards a request only when every top-level
+  field, tool, beta feature and content block is of a kind it lists, and
+  refuses the rest, including kinds that do not exist yet. Only the owner can
+  widen the lists (`MOLT_GATEWAY_TOOLS`, `MOLT_GATEWAY_BETAS`,
+  `MOLT_GATEWAY_FIELDS`). What it sends upstream is the request as it read and
+  checked it, encoded again, never the node's own bytes.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container. The node,
   and everything it starts, runs through it.
 - `kernel/watchdog.sh` runs as a separate OS process, outside the sandbox. It
@@ -312,6 +321,11 @@ recording the reason next to each addition.
 
 Of the sandbox and gateway:
 
+- **The request policy is a list of what is known to be safe, not a proof.**
+  It reflects the two providers' APIs as read in December 2026. A provider
+  could give an already-allowed field a new meaning that reaches outside, and
+  the gateway would not notice. Text sent to the model can also still name a
+  URL; that is harmless only as long as no provider-run tool is allowed.
 - **Linux only.** The sandbox uses bubblewrap. On macOS the system runs with
   `MOLT_SANDBOX=off`: the key is still kept out of the node's environment, but
   nothing stops the node reading the key file or using the network.

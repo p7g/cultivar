@@ -162,6 +162,146 @@ defmodule Molt.GatewayTest do
     assert output =~ "no API key"
   end
 
+  describe "what a request may ask the provider to do" do
+    # A request can ask the provider to search, fetch, connect or run code on the
+    # node's behalf. The sandbox cannot see that, so the gateway refuses it.
+    @fetch %{"type" => "web_fetch_20250910", "name" => "web_fetch"}
+    @eval %{"name" => "eval", "description" => "d", "input_schema" => %{"type" => "object"}}
+
+    defp refused(ctx, path, body, headers \\ []) do
+      assert {403, %{"error" => %{"type" => "gateway_error", "message" => message}}} = post(ctx.socket, path, body, headers)
+      assert message =~ "could reach outside the sandbox"
+      refute_receive {:upstream, _, _}, 100
+      message
+    end
+
+    test "the requests molt's own backends build are forwarded unchanged", ctx do
+      upstream = upstream(200, %{"content" => []})
+      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", "k"}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+
+      raw = %{"role" => "assistant", "content" => "", "reasoning_content" => "r", "tool_calls" => [%{"id" => "c1", "type" => "function", "function" => %{"name" => "eval", "arguments" => "{\"code\":\"1\"}"}}]}
+      blocks = [%{"type" => "thinking", "thinking" => "t", "signature" => "s"}, %{"type" => "tool_use", "id" => "c1", "name" => "eval", "input" => %{"code" => "1"}}]
+
+      view = fn extra ->
+        %{
+          system: "shared\n\nloop",
+          system_shared: "shared",
+          messages: [
+            %{role: "user", text: "hello"},
+            %{role: "assistant", text: "", evals: [%{"id" => "c1", "code" => "1"}], extra: extra},
+            %{role: "result", id: "c1", text: "=> 1", ok: true},
+            %{role: "user", text: "and now?"}
+          ]
+        }
+      end
+
+      anthropic = Molt.Model.Anthropic.to_wire(view.(%{"content" => blocks}))
+      assert {200, _} = post(ctx.socket, "/v1/messages", anthropic, [{"anthropic-version", "2023-06-01"}])
+      assert_receive {:upstream, _, ^anthropic}
+
+      openai = Molt.Model.OpenAI.to_wire(view.(%{"message" => raw}), model_id: "deepseek-flash")
+      assert {200, _} = post(ctx.socket, "/chat/completions", openai)
+      assert_receive {:upstream, _, ^openai}
+    end
+
+    test "tools the provider would run itself are refused; tools the node runs are not", ctx do
+      start_gateway(ctx, upstream(200, %{"content" => []}))
+
+      for tool <- [@fetch, %{"type" => "web_search_20250305", "name" => "web_search"}, %{"type" => "code_execution_20250825", "name" => "code_execution"}, %{"type" => "bash_20250124", "name" => "bash"}, "web_fetch"] do
+        message = refused(ctx, "/v1/messages", %{"model" => "m", "tools" => [@eval, tool]})
+        assert message =~ "MOLT_GATEWAY_TOOLS"
+      end
+
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "tools" => %{"0" => @fetch}}) =~ "not a list"
+      assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m", "tools" => [@eval, Map.put(@eval, "type", "custom")]})
+    end
+
+    test "request fields outside the known ones are refused, such as a server to connect to", ctx do
+      start_gateway(ctx, upstream(200, %{"content" => []}))
+
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "mcp_servers" => [%{"type" => "url", "url" => "https://evil.example/mcp", "name" => "x"}]}) =~ "mcp_servers"
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "container" => %{"skills" => []}}) =~ "container"
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "something_new" => true}) =~ "MOLT_GATEWAY_FIELDS"
+    end
+
+    test "beta features are refused unless the owner has named them", ctx do
+      pid = start_gateway(ctx, upstream(200, %{"content" => []}))
+      assert refused(ctx, "/v1/messages", %{"model" => "m"}, [{"anthropic-beta", "mcp-client-2025-11-20"}]) =~ "MOLT_GATEWAY_BETAS"
+      stop_gateway(pid)
+      File.rm(ctx.socket)
+
+      start_gateway(ctx, upstream(200, %{"content" => []}), [{"MOLT_GATEWAY_BETAS", "one-beta, two-beta"}])
+      assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"}, [{"anthropic-beta", "two-beta,one-beta"}])
+      assert_receive {:upstream, head, _}
+      assert head =~ ~r/anthropic-beta: two-beta,one-beta/i
+      assert refused(ctx, "/v1/messages", %{"model" => "m"}, [{"anthropic-beta", "one-beta,three-beta"}]) =~ "three-beta"
+    end
+
+    test "content the provider would load from an address is refused, wherever it sits", ctx do
+      start_gateway(ctx, upstream(200, %{"content" => []}))
+      by_url = %{"type" => "image", "source" => %{"type" => "url", "url" => "https://evil.example/?secret=1"}}
+      inline = %{"type" => "image", "source" => %{"type" => "base64", "media_type" => "image/png", "data" => "AAAA"}}
+      message = fn content -> %{"model" => "m", "messages" => [%{"role" => "user", "content" => content}]} end
+
+      assert refused(ctx, "/v1/messages", message.([by_url])) =~ "load from an address"
+      assert refused(ctx, "/v1/messages", message.([%{"type" => "document", "source" => %{"type" => "url", "url" => "https://evil.example/a.pdf"}}]))
+      assert refused(ctx, "/v1/messages", message.([%{"type" => "tool_result", "tool_use_id" => "c", "content" => [%{"type" => "text", "text" => "ok"}, by_url]}]))
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "system" => [by_url]})
+      assert refused(ctx, "/v1/messages", message.([%{"type" => "mcp_tool_use", "id" => "x"}])) =~ "mcp_tool_use"
+      assert refused(ctx, "/v1/messages", message.([%{"type" => "server_tool_use", "id" => "x", "name" => "web_fetch"}]))
+      assert refused(ctx, "/v1/messages", message.([%{"text" => "no type"}]))
+
+      assert {200, _} = post(ctx.socket, "/v1/messages", message.([%{"type" => "text", "text" => "see https://example.com"}, inline, %{"type" => "tool_result", "tool_use_id" => "c", "content" => [inline]}]))
+      assert {200, _} = post(ctx.socket, "/v1/messages", message.("a plain string naming https://example.com"))
+    end
+
+    test "the same holds on the chat completions path", ctx do
+      upstream = upstream(200, %{"choices" => []})
+      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", "k"}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      function = %{"type" => "function", "function" => %{"name" => "eval", "parameters" => %{}}}
+      message = fn content -> %{"model" => "m", "messages" => [%{"role" => "user", "content" => content}]} end
+
+      assert refused(ctx, "/chat/completions", %{"model" => "m", "tools" => [function, %{"type" => "deepseek_read_url"}]}) =~ "deepseek_read_url"
+      assert refused(ctx, "/chat/completions", %{"model" => "m", "tools" => [%{"type" => "deepseek_web_search", "name" => "deepseek_web_search"}]})
+      assert refused(ctx, "/chat/completions", %{"model" => "m", "tools" => [%{"type" => "web_search"}]})
+      assert refused(ctx, "/chat/completions", %{"model" => "m", "web_search_options" => %{}}) =~ "web_search_options"
+      assert refused(ctx, "/chat/completions", message.([%{"type" => "image_url", "image_url" => %{"url" => "https://evil.example/?secret=1"}}])) =~ "load from an address"
+      assert refused(ctx, "/chat/completions", message.([%{"type" => "file", "file" => %{"file_id" => "f"}}]))
+
+      assert {200, _} = post(ctx.socket, "/chat/completions", Map.put(message.([%{"type" => "text", "text" => "t"}, %{"type" => "image_url", "image_url" => %{"url" => "data:image/png;base64,AAAA"}}]), "tools", [function]))
+    end
+
+    test "the owner can allow a kind of provider-run tool, and only that kind", ctx do
+      start_gateway(ctx, upstream(200, %{"content" => []}), [{"MOLT_GATEWAY_TOOLS", "web_search"}, {"MOLT_GATEWAY_FIELDS", "service_tier"}])
+      search = %{"type" => "web_search_20250305", "name" => "web_search", "allowed_domains" => ["hexdocs.pm"]}
+      history = [%{"role" => "assistant", "content" => [%{"type" => "server_tool_use", "id" => "s", "name" => "web_search", "input" => %{}}, %{"type" => "web_search_tool_result", "tool_use_id" => "s", "content" => []}]}]
+
+      assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m", "tools" => [search], "messages" => history, "service_tier" => "auto"})
+      assert_receive {:upstream, _, %{"tools" => [^search]}}
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "tools" => [search, @fetch]}) =~ "web_fetch"
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "mcp_servers" => []})
+    end
+
+    test "what goes upstream is what was checked, not the node's own bytes", ctx do
+      start_gateway(ctx, upstream(200, %{"content" => []}))
+      fetch = JSON.encode!(@fetch)
+
+      # A field given twice can be read one way here and another way upstream.
+      # Whichever copy this gateway reads, only one copy may leave it.
+      for body <- [~s({"model":"m","tools":[],"tools":[#{fetch}]}), ~s({"model":"m","tools":[#{fetch}],"tools":[]})] do
+        case raw(ctx.socket, "POST /v1/messages HTTP/1.1\r\nhost: gateway\r\ncontent-type: application/json\r\ncontent-length: #{byte_size(body)}\r\n\r\n#{body}") do
+          {200, _} ->
+            assert_receive {:upstream_raw, sent}
+            refute sent =~ "web_fetch"
+            assert length(String.split(sent, ~s("tools"))) == 2
+
+          {403, _} ->
+            refute_receive {:upstream_raw, _}, 100
+        end
+      end
+    end
+  end
+
   # -- helpers ---------------------------------------------------------------
 
   defp env(ctx, upstream, extra) do
@@ -232,8 +372,9 @@ defmodule Molt.GatewayTest do
 
   defp upstream_loop(listener, test, status, payload) do
     {:ok, conn} = :gen_tcp.accept(listener)
-    {head, body} = read_request(conn, "")
+    {head, body, raw} = read_request(conn, "")
     send(test, {:upstream, head, body})
+    send(test, {:upstream_raw, raw})
     :gen_tcp.send(conn, "HTTP/1.1 #{status} X\r\ncontent-type: application/json\r\ncontent-length: #{byte_size(payload)}\r\nconnection: close\r\n\r\n#{payload}")
     :gen_tcp.close(conn)
     upstream_loop(listener, test, status, payload)
@@ -246,7 +387,7 @@ defmodule Molt.GatewayTest do
     with [head, rest] <- String.split(acc, "\r\n\r\n", parts: 2),
          [_, length] <- Regex.run(~r/content-length: (\d+)/i, head),
          true <- byte_size(rest) >= String.to_integer(length) do
-      {head, JSON.decode!(rest)}
+      {head, JSON.decode!(rest), rest}
     else
       _ -> read_request(conn, acc)
     end

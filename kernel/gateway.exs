@@ -22,6 +22,9 @@
 #   MOLT_GATEWAY_CALLS_PER_HOUR    model calls allowed per clock hour      (default 200)
 #   MOLT_GATEWAY_TOKENS_PER_DAY    input+output tokens allowed per UTC day (default: no limit)
 #   MOLT_GATEWAY_MODELS            comma-separated model ids allowed       (default: any)
+#   MOLT_GATEWAY_TOOLS             provider-run tool kinds allowed, e.g. web_search,web_fetch (default: none)
+#   MOLT_GATEWAY_BETAS             anthropic-beta values the node may ask for          (default: none)
+#   MOLT_GATEWAY_FIELDS            extra top-level request fields allowed              (default: none)
 #   HTTPS_PROXY, SSL_CERT_FILE     honoured for the upstream connection
 #
 # Endpoints:
@@ -29,8 +32,14 @@
 #   POST /chat/completions   forwarded to the OpenAI-style upstream with its key added
 #   GET  /budget             what has been used and what is allowed
 #
+# A model request can ask the provider to act for the node: search the web,
+# fetch an address, connect to another server, run code. The sandbox cannot see
+# any of that, so the gateway forwards only requests made of parts it knows
+# (see Gateway.Policy) and refuses the rest unless the owner has allowed them.
+#
 # State, in $MOLT_STATE: budget.json (counters, so limits survive a restart)
 # and usage.jsonl (one line per call).
+
 
 defmodule Gateway.Config do
   def state, do: Path.expand(System.get_env("MOLT_STATE") || "~/.molt")
@@ -46,6 +55,9 @@ defmodule Gateway.Config do
       list -> String.split(list, ",", trim: true)
     end
   end
+
+  @doc "A comma-separated setting as a list; empty when unset."
+  def list(name), do: (System.get_env(name) || "") |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
 
   @doc "The keys that are configured, by provider. Stops the gateway if there are none."
   def keys do
@@ -126,6 +138,131 @@ defmodule Gateway.Budget do
     File.write!(path() <> ".tmp", JSON.encode!(counters))
     File.rename!(path() <> ".tmp", path())
     counters
+  end
+end
+
+defmodule Gateway.Policy do
+  @moduledoc """
+  What a model request may contain.
+
+  A request can ask the provider to act on the node's behalf: search the web,
+  fetch an address, connect to another server, run code, load an image from a
+  URL. Each of those is a way out of the sandbox that the sandbox cannot see.
+  So a request is forwarded only if every part of it is of a kind listed here.
+  Everything else is refused, including kinds that do not exist yet.
+
+  The owner can widen the lists with MOLT_GATEWAY_TOOLS, MOLT_GATEWAY_BETAS and
+  MOLT_GATEWAY_FIELDS. The node cannot: it can change neither this file nor the
+  gateway's environment.
+  """
+
+  # Top-level request fields. None of these makes the provider reach anything
+  # but the model. Left out on purpose: mcp_servers, container, web_search_options.
+  @fields %{
+    anthropic: ~w(model messages system max_tokens tools tool_choice thinking output_config temperature top_p top_k stop_sequences metadata cache_control stream),
+    openai:
+      ~w(model messages tools tool_choice parallel_tool_calls max_tokens max_completion_tokens temperature top_p stop seed frequency_penalty presence_penalty response_format thinking reasoning_effort user stream)
+  }
+
+  # Content blocks of the Messages API, and where an image or document may come from.
+  @blocks ~w(text tool_use tool_result thinking redacted_thinking image document)
+  @sources ~w(base64 text content file)
+
+  @doc "`:ok`, or `{:error, message}` saying what was refused and how the owner can allow it."
+  def check(provider, headers, request) do
+    with :ok <- fields(provider, request),
+         :ok <- tools(provider, request["tools"]),
+         :ok <- betas(provider, headers),
+         :ok <- content(provider, request) do
+      :ok
+    end
+  end
+
+  defp fields(provider, request) do
+    case Map.keys(request) -- (@fields[provider] ++ Gateway.Config.list("MOLT_GATEWAY_FIELDS")) do
+      [] -> :ok
+      extra -> refuse("the request field #{Enum.join(Enum.sort(extra), ", ")}", "MOLT_GATEWAY_FIELDS")
+    end
+  end
+
+  defp tools(_provider, nil), do: :ok
+
+  defp tools(provider, tools) when is_list(tools) do
+    case Enum.find(tools, &(not own_tool?(provider, &1) and not allowed_tool?(&1))) do
+      nil -> :ok
+      tool -> refuse("the tool #{describe(tool)}, which the provider would run itself", "MOLT_GATEWAY_TOOLS")
+    end
+  end
+
+  defp tools(_provider, _other), do: refuse("a tools field that is not a list")
+
+  # A tool the node runs itself: the provider only hands the call back.
+  defp own_tool?(:anthropic, %{} = tool), do: Map.get(tool, "type", "custom") == "custom"
+  defp own_tool?(:openai, %{"type" => "function"}), do: true
+  defp own_tool?(_provider, _tool), do: false
+
+  defp allowed_tool?(%{"type" => type}) when is_binary(type), do: kind(type) in Gateway.Config.list("MOLT_GATEWAY_TOOLS")
+  defp allowed_tool?(_tool), do: false
+
+  # web_search_20250305 and web_search are the same kind of tool.
+  defp kind(type), do: String.replace(type, ~r/_\d{8}$/, "")
+
+  defp describe(%{"type" => type}) when is_binary(type), do: inspect(kind(type))
+  defp describe(tool), do: inspect(tool, limit: 5, printable_limit: 60)
+
+  defp betas(:anthropic, headers) do
+    asked = (headers["anthropic-beta"] || "") |> to_string() |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+
+    case asked -- Gateway.Config.list("MOLT_GATEWAY_BETAS") do
+      [] -> :ok
+      extra -> refuse("the beta #{Enum.join(extra, ", ")}", "MOLT_GATEWAY_BETAS")
+    end
+  end
+
+  defp betas(_provider, _headers), do: :ok
+
+  defp content(:anthropic, request) do
+    blocks = blocks(request["system"]) ++ Enum.flat_map(messages(request), &blocks(&1["content"]))
+    Enum.find_value(blocks, :ok, &block/1)
+  end
+
+  defp content(:openai, request) do
+    parts = for %{"content" => parts} <- messages(request), is_list(parts), part <- parts, do: part
+    Enum.find_value(parts, :ok, &part/1)
+  end
+
+  defp messages(request), do: for(%{} = message <- List.wrap(request["messages"]), do: message)
+
+  # Content is a string or a list of blocks. A string cannot ask for anything.
+  defp blocks(list) when is_list(list), do: list
+  defp blocks(_text), do: []
+
+  # nil when the block is fine, so that the search goes on to the next one.
+  defp block(%{"type" => type} = block) when is_binary(type) do
+    cond do
+      not block?(type) -> refuse("a content block of type #{inspect(type)}")
+      is_map(block["source"]) and block["source"]["type"] not in @sources -> refuse("#{type} content that the provider would load from an address")
+      type == "tool_result" -> Enum.find_value(blocks(block["content"]), &block/1)
+      true -> nil
+    end
+  end
+
+  defp block(_other), do: refuse("a content block without a type")
+
+  # With provider-run tools allowed, their calls and results come back in the history.
+  defp block?(type) do
+    type in @blocks or (Gateway.Config.list("MOLT_GATEWAY_TOOLS") != [] and (type == "server_tool_use" or String.ends_with?(type, "_tool_result")))
+  end
+
+  defp part(%{"type" => "text"}), do: nil
+  defp part(%{"type" => "image_url", "image_url" => %{"url" => "data:" <> _}}), do: nil
+  defp part(%{"type" => "image_url"}), do: refuse("an image that the provider would load from an address")
+  defp part(%{"type" => type}) when is_binary(type), do: refuse("a content part of type #{inspect(type)}")
+  defp part(_other), do: refuse("a content part without a type")
+
+  defp refuse(what, setting \\ nil) do
+    how = if setting, do: " Only the owner can allow it, with #{setting} in the gateway's environment.", else: ""
+    {:error, "the gateway does not forward #{what}: it could reach outside the sandbox.#{how}"}
   end
 end
 
@@ -233,8 +370,19 @@ defmodule Gateway do
          {:ok, request} <- decode(body),
          :ok <- not_streaming(request),
          :ok <- allowed_model(request["model"]),
+         :ok <- policy(provider, headers, request),
          :ok <- reserve() do
-      forward(provider, key, headers, body, request["model"])
+      # What is sent is the request as it was read and checked here, encoded
+      # again, never the node's own bytes: a body with a field given twice
+      # could otherwise be read one way here and another way upstream.
+      forward(provider, key, headers, JSON.encode!(request), request["model"])
+    end
+  end
+
+  defp policy(provider, headers, request) do
+    case Gateway.Policy.check(provider, headers, request) do
+      :ok -> :ok
+      {:error, message} -> {403, error(message)}
     end
   end
 
