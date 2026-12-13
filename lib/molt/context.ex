@@ -10,6 +10,12 @@ defmodule Molt.Context do
   `system` is the whole system prompt. `system_shared` is its leading part that
   is the same in every loop (everything except the "This loop" section), so a
   backend can cache it once for all loops.
+
+  The system prompt is made only of files that change rarely (`priv/prompt.md`
+  and the frozen `kernel/INVARIANTS.md`). The notebook and the system map change
+  with almost every promotion, so they are not in it: that would discard the
+  prompt cache and the reasoning blocks each time. The model reads them with
+  eval, and the `code_changed` note says when to read them again.
   """
   def build(log, events) do
     {shared, specific} = system_parts(log, events)
@@ -32,9 +38,7 @@ defmodule Molt.Context do
     shared =
       join([
         read(root, "priv/prompt.md"),
-        read(root, "kernel/INVARIANTS.md"),
-        read(root, "NOTEBOOK.md"),
-        "# System map\n\nGenerated from the running node.\n\n" <> system_map()
+        read(root, "kernel/INVARIANTS.md")
       ])
 
     specific =
@@ -114,11 +118,35 @@ defmodule Molt.Context do
   defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
   defp message(%{"type" => "message", "source" => source, "body" => body}, _), do: [user("[message from #{source}]\n#{text(body)}")]
   defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]
-  defp message(%{"type" => "code_changed", "body" => body}, _), do: [user("[the system's code changed: #{body["summary"]} (#{body["commit"]})]")]
+  defp message(%{"type" => "code_changed", "body" => body}, _), do: [user(code_changed(body))]
   defp message(%{"type" => "cancelled"}, _), do: [user("[the previous turn was cancelled]")]
   defp message(%{"type" => "error", "body" => body}, _), do: [user("[the previous turn ended with an error: #{body["reason"]}]")]
   # Unknown event types are skipped, so newer writers do not break older readers.
   defp message(_, _), do: []
+
+  @max_files 40
+
+  # The note a promotion leaves in every conversation. Older notes have no "files".
+  defp code_changed(body) do
+    base = "the system's code changed: #{body["summary"]} (#{body["commit"]})"
+
+    case body["files"] do
+      files when is_list(files) and files != [] ->
+        {shown, rest} = Enum.split(files, @max_files)
+        more = if rest == [], do: "", else: ", and #{length(rest)} more"
+        hints = Enum.join(Enum.filter([notebook_hint(files), map_hint(files)], & &1), " ")
+        "[" <> base <> ". Files changed: " <> Enum.join(shown, ", ") <> more <> "." <> if(hints == "", do: "", else: " " <> hints) <> "]"
+
+      _ ->
+        "[" <> base <> "]"
+    end
+  end
+
+  defp notebook_hint(files), do: if("NOTEBOOK.md" in files, do: "The notebook changed: read it again.")
+
+  defp map_hint(files) do
+    if Enum.any?(files, &String.starts_with?(&1, "lib/")), do: "Modules may have changed: see `Molt.Context.system_map/0`."
+  end
 
   defp result(id, nil), do: %{role: "result", id: id, ok: false, text: "This eval was interrupted before it finished. Its effects are unknown."}
   defp result(id, body), do: %{role: "result", id: id, ok: body["ok"] == true, text: body["text"] || ""}

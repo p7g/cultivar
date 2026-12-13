@@ -72,16 +72,75 @@ defmodule Molt.ContextTest do
            ] = Enum.map(Molt.Context.messages(events), & &1.text)
   end
 
-  test "the system prompt carries the prompt, the invariants, the notebook, a live map and the loop's facts" do
+  test "the system prompt carries the prompt, the invariants and the loop's facts, but not the notebook or the map" do
     system = Molt.Context.system("some-log", [ev("message", %{"text" => "x"})])
     assert system =~ "You are molt"
     assert system =~ "Source changes go through `Molt.Promoter` only"
-    assert system =~ "# Notebook"
-    assert system =~ "- Molt.Log: Append-only event logs, one JSON-lines file per log id.\n"
-    assert system =~ "- Molt.Console: A plain-text console: the first interface, and the one to fall back on.\n"
     assert length(String.split(system, "# Invariants")) == 2
     assert system =~ "- log: some-log"
     assert system =~ "- tainted: false"
+
+    # Only a pointer to the notebook and the map, with how to read them.
+    assert system =~ "## The notebook and the system map"
+    assert system =~ "NOTEBOOK.md"
+    assert system =~ "Molt.Context.system_map/0"
+    assert system =~ "read it"
+    refute system =~ "# System map"
+    refute system =~ "- Molt.Log: Append-only"
+    refute system =~ File.read!(Path.join(Molt.Config.get(:root), "NOTEBOOK.md")) |> String.trim()
+  end
+
+  test "the shared system prompt does not change with the notebook or with the modules" do
+    original = Application.fetch_env(:molt, :root)
+    root = Path.join(System.tmp_dir!(), "molt-ctx-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "priv"))
+    File.mkdir_p!(Path.join(root, "kernel"))
+    File.write!(Path.join(root, "priv/prompt.md"), "prompt")
+    File.write!(Path.join(root, "kernel/INVARIANTS.md"), "invariants")
+
+    try do
+      Application.put_env(:molt, :root, root)
+      File.write!(Path.join(root, "NOTEBOOK.md"), "one lesson")
+      {before, _} = Molt.Context.system_parts("l", [])
+      File.write!(Path.join(root, "NOTEBOOK.md"), "one lesson\n- and another")
+      {later, _} = Molt.Context.system_parts("l", [])
+      assert before == later
+      assert before == "prompt\n\ninvariants"
+    after
+      case original do
+        {:ok, value} -> Application.put_env(:molt, :root, value)
+        :error -> Application.delete_env(:molt, :root)
+      end
+
+      File.rm_rf!(root)
+    end
+  end
+
+  test "the code_changed note lists the changed files and says what to read again" do
+    note = fn body -> Molt.Context.messages([ev("code_changed", body, "promoter")]) |> hd() |> Map.fetch!(:text) end
+
+    assert note.(%{"summary" => "s", "commit" => "c", "files" => ["test/a_test.exs"]}) ==
+             "[the system's code changed: s (c). Files changed: test/a_test.exs.]"
+
+    text = note.(%{"summary" => "s", "commit" => "c", "files" => ["NOTEBOOK.md", "lib/molt/x.ex"]})
+    assert text =~ "Files changed: NOTEBOOK.md, lib/molt/x.ex."
+    assert text =~ "The notebook changed: read it again."
+    assert text =~ "Molt.Context.system_map/0"
+
+    only_lib = note.(%{"summary" => "s", "commit" => "c", "files" => ["lib/molt/x.ex"]})
+    refute only_lib =~ "notebook"
+    assert only_lib =~ "system_map"
+  end
+
+  test "a long list of changed files is cut, and notes without a list still read as before" do
+    files = for i <- 1..45, do: "test/t#{i}.exs"
+    text = Molt.Context.messages([ev("code_changed", %{"summary" => "s", "commit" => "c", "files" => files}, "promoter")]) |> hd() |> Map.fetch!(:text)
+    assert text =~ "test/t40.exs, and 5 more."
+    refute text =~ "test/t41.exs"
+
+    for body <- [%{"summary" => "s", "commit" => "c"}, %{"summary" => "s", "commit" => "c", "files" => []}] do
+      assert [%{text: "[the system's code changed: s (c)]"}] = Molt.Context.messages([ev("code_changed", body, "promoter")])
+    end
   end
 
   test "a tainted loop is told so" do

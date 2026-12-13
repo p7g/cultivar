@@ -133,8 +133,8 @@ defmodule Molt.Model.AnthropicTest do
 
   describe "reasoning blocks and a changing system prompt" do
     # The API rejects a request that carries a reasoning block made under a different system
-    # prompt, and this system's prompt changes when a promotion touches the prompt, the notebook
-    # or a module's description. The first promotion that did so broke its own conversation.
+    # prompt, and this system's prompt changes when a promotion edits priv/prompt.md. The first
+    # promotion that changed the prompt broke its own conversation.
     @thinking %{"type" => "thinking", "thinking" => "..", "signature" => "sig"}
     @redacted %{"type" => "redacted_thinking", "data" => "opaque"}
     @use %{"type" => "tool_use", "id" => "t1", "name" => "eval", "input" => %{"code" => "1"}}

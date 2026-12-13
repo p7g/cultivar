@@ -140,7 +140,7 @@ defmodule Molt.Promoter do
       File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => turn && turn.log, "at" => System.os_time(:second), "reported" => []}))
       # The note goes to every log first, so that nothing can slip in between
       # the canary's reply and the end of this promotion.
-      announce(tip, summary)
+      announce(tip, summary, changed_files(root, head, tip))
       if canary, do: hand_over(turn, canary)
       discard(path)
       if turn, do: {:exec, tip}, else: {:ok, tip}
@@ -266,8 +266,15 @@ defmodule Molt.Promoter do
     end
   end
 
-  defp announce(commit, summary) do
-    body = %{"commit" => String.slice(commit, 0, 12), "summary" => summary}
+  defp changed_files(root, head, tip) do
+    case Molt.Sh.git(root, ["diff", "--name-only", head, tip]) do
+      {:ok, names} -> String.split(names, "\n", trim: true)
+      _ -> []
+    end
+  end
+
+  defp announce(commit, summary, files) do
+    body = %{"commit" => String.slice(commit, 0, 12), "summary" => summary, "files" => files}
     for log <- Molt.Log.logs(), do: Molt.Log.append(Molt.Event.new(log, "promoter", "code_changed", body))
   end
 

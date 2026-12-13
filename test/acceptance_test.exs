@@ -71,6 +71,7 @@ defmodule Molt.AcceptanceTest do
 
     step("tells every conversation that the code changed", fn ->
       assert ask(console, ~s|eval: Molt.Log.read("console") \|> Enum.count(&(&1["type"] == "code_changed"))|) == "molt> done: => 3"
+      assert ask(console, ~s|eval: Molt.Log.read("console") \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|) == ~s|molt> done: => ["lib/molt/hello.ex"]|
     end)
 
     step("unloads a module whose file is deleted", fn ->
