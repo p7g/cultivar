@@ -66,7 +66,7 @@ not "repair in place".
 | `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
 | `Molt.Budget` | Caps model calls per hour. |
 | `Molt.Health`, `Molt.Heartbeat` | Self-check, and the file the watchdog watches. |
-| `Molt.Console` | Plain-text TCP console on localhost. The first interface. |
+| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. Lines: a message, `/later <text>` (follow-up), `/cancel`. |
 
 ### The kernel (outside the node, frozen)
 
@@ -142,12 +142,44 @@ Event types in use:
 | `evals_started` | The loop has begun running a deferred reply's evals. Written first, so a crash never runs them twice. | no |
 | `eval_result` | The result of one eval. | no |
 | `code_changed` | The promoter changed the source. Appended to every log. | no |
-| `cancel` | Stop the running turn. | handled directly |
+| `queued` | A follow-up: text to deliver once the current turn has completely finished. Never shown to the model. | no |
+| `cancel` | Stop the running turn, and discard every `queued` event before it. | handled directly |
 | `cancelled`, `error` | A turn ended without a final reply. Records `seen`. | no |
 
 Whether a loop has work to do is computed from the log alone, using `seen`. A
 message that arrives mid-turn is after the reply's `seen` marker, so it triggers
 another turn. This is also what lets a loop resume correctly after a crash.
+
+### Steering and follow-ups
+
+A message that arrives while a turn is running is *steering*: it is an ordinary
+`message`, so the turn's next model call sees it. A *follow-up* is the other
+kind: it waits until the turn has completely finished. It is a `queued` event
+whose body holds the text, and the same source rules apply as for any event.
+
+- A `queued` event is not shown to the model (`Molt.Context` skips it) and does
+  not make a loop pending, so `seen` means what it always meant. The canary
+  reads the log through the same `Molt.Context`, so it ignores queued events
+  too.
+- When the loop would otherwise go idle (nothing pending, so no deferred evals
+  either), it appends one ordinary `message` for each undelivered queued event,
+  oldest first and back to back, and carries on with a new turn. The model sees
+  them as ordinary messages, so the system prompt is unchanged and no cache is
+  lost.
+- The delivered message has the id `delivered-<queued id>`, the queued event's
+  source (so taint is unchanged), the same body, and `extra.delivered_from` set
+  to the queued event's id. Because a duplicate id is ignored, delivering twice
+  after a crash does nothing. A crash part-way through leaves the rest to be
+  delivered next time.
+- "Undelivered" is computed from the log alone (`Molt.Loop.undelivered/1`): a
+  queued event after the last `cancel`, with no message that has its delivery
+  id. A `cancel` discards the queued events before it just by being later in the
+  log; nothing else is written.
+- A loop with no turn running delivers a queued event at once, and a loop that
+  starts (after a restart) with undelivered ones delivers them
+  (`Molt.Router.resume_all/0` counts them as work).
+- A queued event counts for taint as soon as it is in the log, like any event,
+  even though the model has not read it yet. That is the safe side.
 
 ## Loops and routing
 
@@ -159,8 +191,10 @@ another turn. This is also what lets a loop resume correctly after a crash.
   one-to-one.
 - A loop wakes on log appends, not on console input. The console is one event
   source among many.
-- Events that arrive mid-turn queue until the turn ends. `cancel` is the
-  exception: it kills the running turn.
+- A message that arrives mid-turn steers: the turn's next model call sees it, or
+  a new turn follows if the turn had already read the log for its last call.
+  A `queued` event is held until the turn has ended (see "Steering and
+  follow-ups"). `cancel` is the exception: it kills the running turn.
 - After a code change each loop rebuilds its state at the next turn boundary.
 
 ## The change protocol

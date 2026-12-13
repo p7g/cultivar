@@ -2,6 +2,9 @@ defmodule Molt.Context do
   @moduledoc """
   Builds what the model sees from a log. The log is never rewritten; if the
   prompt needs to be shorter or different, this is the function to change.
+
+  Events of type `queued` (follow-ups waiting for the turn to end) are never
+  shown: the loop turns them into ordinary messages when it delivers them.
   """
 
   @doc """
@@ -119,6 +122,8 @@ defmodule Molt.Context do
 
   defp message(%{"type" => "eval_result"}, _), do: []
   defp message(%{"type" => "cancel"}, _), do: []
+  # A follow-up is shown only once it has been delivered, as an ordinary message (see `Molt.Loop`).
+  defp message(%{"type" => "queued"}, _), do: []
   defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
   defp message(%{"type" => "message", "source" => source, "body" => body}, _), do: [user("[message from #{source}]\n#{text(body)}")]
   defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]

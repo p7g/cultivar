@@ -6,6 +6,15 @@ defmodule Molt.Loop do
   The process holds nothing that is not in the log. Whether there is work to do
   is computed from the log by `pending?/1`, so a loop can be killed at any point
   and a new one will carry on correctly.
+
+  ## Follow-ups
+
+  A `queued` event is a message to be delivered once the current turn has
+  completely finished (a steering message, by contrast, is an ordinary
+  `message`, which the next model call picks up). It does not wake the loop and
+  the model never sees it. When the loop would otherwise go idle, it appends one
+  ordinary `message` per undelivered queued event, oldest first, and carries on
+  with a new turn. `undelivered/1` derives what is still waiting from the log alone.
   """
   use GenServer, restart: :transient
 
@@ -28,6 +37,44 @@ defmodule Molt.Loop do
       %{"body" => body} -> events |> after_id(body["seen"]) |> Enum.any?(&Molt.Event.wake?/1)
     end
   end
+
+  @doc """
+  The id of the `message` that delivers a queued event. It is derived from the
+  queued event's id, so delivering the same event twice (after a crash, say)
+  appends a duplicate id, which the log ignores.
+  """
+  def delivery_id(queued_id), do: "delivered-" <> queued_id
+
+  @doc """
+  The queued events that have not been delivered and not been discarded, oldest
+  first. Derived from the log alone: a queued event is delivered once a message
+  with its `delivery_id/1` is in the log, and a `cancel` discards every queued
+  event that is before it in the log.
+  """
+  def undelivered(events) do
+    ids = MapSet.new(events, & &1["id"])
+
+    events
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1["type"] != "cancel"))
+    |> Enum.reverse()
+    |> Enum.filter(&(&1["type"] == "queued" and not MapSet.member?(ids, delivery_id(&1["id"]))))
+  end
+
+  @doc """
+  The message that delivers a queued event. It has the queued event's source, so
+  taint is unchanged, and its body, so the model sees it as an ordinary message.
+  `extra` records which queued event it came from.
+  """
+  def delivery(%{"type" => "queued"} = queued) do
+    Molt.Event.new(queued["log"], queued["source"], "message", queued["body"] || %{}, %{
+      "id" => delivery_id(queued["id"]),
+      "extra" => %{"delivered_from" => queued["id"]}
+    })
+  end
+
+  @doc "True if a loop has anything to do: a turn to run, or follow-ups to deliver."
+  def work?(events), do: pending?(events) or undelivered(events) != []
 
   defp after_id(events, nil), do: events
 
@@ -58,6 +105,10 @@ defmodule Molt.Loop do
 
   def handle_info({:event, %{"type" => "code_changed"}}, state), do: {:noreply, boundary(%{state | stale: true})}
 
+  # Does not wake the loop by itself, but an idle loop delivers it at once. During a turn
+  # this does nothing: the turn's end looks at the log again.
+  def handle_info({:event, %{"type" => "queued"}}, state), do: {:noreply, maybe_start(state)}
+
   def handle_info({:event, event}, state) do
     {:noreply, if(Molt.Event.wake?(event), do: maybe_start(state), else: state)}
   end
@@ -87,11 +138,23 @@ defmodule Molt.Loop do
   defp boundary(%{task: nil, stale: true} = state), do: maybe_start(%{Molt.Loop.fresh(state.log) | crashes: state.crashes})
   defp boundary(state), do: maybe_start(state)
 
+  # Nothing is running here. If something is pending, run a turn. If not, this is
+  # the end of a turn (or an idle loop): deliver the follow-ups, which makes
+  # something pending, and start the next turn.
   defp maybe_start(%{task: nil} = state) do
-    if pending?(Molt.Log.read(state.log)) do
-      %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :step, [state.log, 0])}
-    else
-      state
+    events = Molt.Log.read(state.log)
+
+    cond do
+      pending?(events) ->
+        %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :step, [state.log, 0])}
+
+      (queued = undelivered(events)) != [] ->
+        # In order. A duplicate means it was delivered already: harmless.
+        for event <- queued, do: Molt.Log.append(delivery(event))
+        maybe_start(state)
+
+      true ->
+        state
     end
   end
 

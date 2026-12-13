@@ -7,8 +7,11 @@ defmodule Molt.Console do
   is not 0 (connect with `nc 127.0.0.1 4040`). The socket file is the safer of
   the two: only the user who owns it can connect.
 
-  Each line you send becomes a message in the `console` log. `/cancel` stops the
-  running turn. Everything that happens in that log is printed back.
+  Each line you send becomes a message in the `console` log, which the running
+  turn picks up at its next model call. `/later <text>` queues the text as a
+  follow-up instead: it is held until the current turn has finished, then
+  delivered as a message. `/cancel` stops the running turn and discards the
+  follow-ups queued before it. Everything that happens in that log is printed back.
   """
   use GenServer
 
@@ -58,6 +61,7 @@ defmodule Molt.Console do
   def render(%{"type" => "code_changed", "body" => body}), do: "[code changed] #{body["summary"]} (#{body["commit"]})"
   def render(%{"type" => "error", "body" => body}), do: "[error] " <> indent(body["reason"] || "")
   def render(%{"type" => "cancelled"}), do: "[cancelled]"
+  def render(%{"type" => "queued", "body" => %{"text" => text}}), do: "[queued] " <> indent(text)
   def render(%{"type" => "message", "source" => "console"}), do: nil
   def render(%{"type" => "message", "source" => source, "body" => %{"text" => text}}), do: "[#{source}] " <> indent(text)
   def render(_), do: nil
@@ -128,18 +132,50 @@ defmodule Molt.Console do
 
     Molt.Log.subscribe(@log)
     :inet.setopts(socket, active: true)
-    :gen_tcp.send(socket, "molt console. Type a message, or /cancel to stop the current turn.\n")
+    :gen_tcp.send(socket, "molt console. Type a message, /later <text> to queue a follow-up, or /cancel to stop the current turn.\n")
     loop(socket)
+  end
+
+  @doc """
+  Acts on one line typed at the console, for the console log (or `log`).
+
+    * empty        -> nothing
+    * `/cancel`    -> a `cancel` event
+    * `/later <text>` -> a `queued` event: a follow-up, delivered when the current turn has finished
+    * a bare `/later` -> nothing is sent; returns `{:error, usage}`
+    * anything else -> a `message` event
+
+  Returns `:ok` or `{:error, text}` for the console to show.
+  """
+  def handle_line(line, log \\ @log) do
+    case String.trim(line) do
+      "" ->
+        :ok
+
+      "/cancel" ->
+        Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
+        :ok
+
+      "/later" ->
+        {:error, "usage: /later <text>"}
+
+      "/later " <> text ->
+        Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "queued", "body" => %{"text" => String.trim(text)}})
+        :ok
+
+      text ->
+        Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "message", "body" => %{"text" => text}})
+        :ok
+    end
   end
 
   @doc false
   def loop(socket) do
     receive do
       {:tcp, ^socket, line} ->
-        case String.trim(line) do
-          "" -> :ok
-          "/cancel" -> Molt.Router.deliver(%{"source" => "console", "type" => "cancel"})
-          text -> Molt.Router.deliver(%{"source" => "console", "type" => "message", "body" => %{"text" => text}})
+        case handle_line(line) do
+          {:error, text} -> :gen_tcp.send(socket, text <> "\n")
+          :ok -> :ok
         end
 
         Molt.Console.loop(socket)
