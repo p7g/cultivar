@@ -154,8 +154,11 @@ defmodule Molt.Model.Anthropic do
   # exception. A reasoning block is only valid under the system prompt it was
   # made with, and this system's prompt changes only when `priv/prompt.md` is edited.
   # Blocks made under a different prompt (or before this was recorded) are left out.
-  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra}, sha) do
-    {"assistant", if(extra["system_sha"] == sha, do: content, else: without_thinking(content))}
+  # The same for a reply made before the latest compaction (`stale_reasoning`, set by `Molt.Context`): it was
+  # made under the whole earlier conversation, which the request no longer holds. Sending it would be refused
+  # with "bound to a different conversation" and cost a call.
+  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra} = message, sha) do
+    {"assistant", if(extra["system_sha"] == sha and message[:stale_reasoning] != true, do: content, else: without_thinking(content))}
   end
 
   defp wire_message(%{role: "assistant", text: text, evals: evals}, _sha) do

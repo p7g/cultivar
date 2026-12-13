@@ -361,4 +361,39 @@ defmodule Molt.CompactTest do
       assert Molt.Loop.work?(Molt.Log.read(log))
     end
   end
+  describe "reasoning blocks across a compaction" do
+    defp thinking_reply(text, tag) do
+      sha = Molt.Model.Anthropic.system_sha("sys")
+      content = [%{"type" => "thinking", "thinking" => tag, "signature" => "sig-" <> tag}, %{"type" => "text", "text" => text}]
+      ev("assistant", %{"text" => text, "evals" => [], "seen" => nil}, %{"content" => content, "system_sha" => sha})
+    end
+
+    test "replies made before the latest compaction lose their reasoning on the wire; later ones keep it" do
+      m1 = msg("one", "m1")
+      before = thinking_reply("before", "old")
+      m2 = msg("two", "m2")
+      c = compacted("m1")
+      after_c = thinking_reply("after", "new")
+      m3 = msg("three", "m3")
+      events = [m1, before, m2, c, after_c, m3]
+
+      view = %{Molt.Context.build("l", events) | system: "sys"}
+      by_text = for %{role: "assistant"} = m <- view.messages, into: %{}, do: {m.text, m}
+      assert by_text["before"][:stale_reasoning] == true
+      refute Map.has_key?(by_text["after"], :stale_reasoning)
+      wire = Molt.Model.Anthropic.to_wire(view)
+      blocks = wire["messages"] |> Enum.flat_map(& &1["content"])
+      refute Enum.any?(blocks, &(&1["thinking"] == "old"))
+      assert Enum.any?(blocks, &(&1["thinking"] == "new"))
+      assert Enum.any?(blocks, &(&1["text"] == "before"))
+
+      # Without a compaction nothing is dropped.
+      plain = Molt.Model.Anthropic.to_wire(%{Molt.Context.build("l", [m1, before, m2]) | system: "sys"})
+      assert Enum.any?(Enum.flat_map(plain["messages"], & &1["content"]), &(&1["thinking"] == "old"))
+
+      # A second compaction makes the earlier "after" stale too.
+      view2 = %{Molt.Context.build("l", events ++ [compacted("m2", "S2")]) | system: "sys"}
+      refute Enum.any?(Enum.flat_map(Molt.Model.Anthropic.to_wire(view2)["messages"], & &1["content"]), &(&1["thinking"] in ["old", "new"]))
+    end
+  end
 end

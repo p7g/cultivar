@@ -116,9 +116,17 @@ defmodule Molt.Context do
         # The order is worked out over the whole log, so that the part after the cut is
         # exactly what it would have been without a compaction; only then is the covered part dropped.
         kept = events |> ordered() |> Enum.filter(fn {_, i} -> i > covered end)
-        [summary_message(compacted) | Enum.flat_map(kept, fn {event, _} -> event_messages(event, results) end)]
+        # A reply made before the compaction was made under a different prefix (the whole conversation, not
+        # the summary), so the API will not accept its reasoning blocks any more: they are marked, and the
+        # backend leaves them out. Replies made after it were made under this very view and keep theirs.
+        at = events |> Enum.find_index(&(&1["id"] == compacted["id"]))
+        [summary_message(compacted) | Enum.flat_map(kept, fn {event, i} -> event |> event_messages(results) |> Enum.map(&mark_stale(&1, i < at)) end)]
+
     end
   end
+
+  defp mark_stale(%{role: "assistant"} = message, true), do: Map.put(message, :stale_reasoning, true)
+  defp mark_stale(message, _), do: message
 
   @doc "The eval results in a log, by eval id."
   def results(events), do: for(%{"type" => "eval_result", "body" => body} <- events, into: %{}, do: {body["id"], body})
