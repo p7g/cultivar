@@ -56,7 +56,8 @@ not "repair in place".
 | `Molt.Event` | The event envelope. |
 | `Molt.Router` | Decides which log an event belongs to, and makes sure a loop is running for it. |
 | `Molt.Loop` | One per log. Reads the log, calls the model, runs evals, appends results. |
-| `Molt.Context` | Builds the prompt from a log. The log is never rewritten; context is a view. |
+| `Molt.Context` | Builds the prompt from a log. The log is never rewritten; context is a view. Starts from the latest `compacted` event. |
+| `Molt.Compact` | Context compaction: where to cut, the mechanical facts, the summary request, and the triggers (request, size, too long, idle). |
 | `Molt.Model` | One function that calls a model. `Anthropic` and `Fake` backends. |
 | `Molt.Eval` | Runs code in a separate process with a timeout and a heap limit. |
 | `Molt.Promoter` | The only path by which the source changes. Serialised. |
@@ -66,7 +67,7 @@ not "repair in place".
 | `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
 | `Molt.Budget` | Caps model calls per hour. |
 | `Molt.Health`, `Molt.Heartbeat` | Self-check, and the file the watchdog watches. |
-| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. Lines: a message, `/later <text>` (follow-up), `/cancel`. |
+| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. Lines: a message, `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
 
 ### The kernel (outside the node, frozen)
 
@@ -143,6 +144,9 @@ Event types in use:
 | `eval_result` | The result of one eval. | no |
 | `code_changed` | The promoter changed the source. Appended to every log. | no |
 | `queued` | A follow-up: text to deliver once the current turn has completely finished. Never shown to the model. | no |
+| `compact_request` | A request to compact the context (body `focus`, optional). Outstanding until a later `compacted` or `compact_skipped`. Wakes an idle loop to perform it; never shown to the model. | handled as a safe-point task |
+| `compacted` | The older part of the log is summarised. Body: `summary`, `covers` (id of the last covered event, in log order), `facts` (computed by code), `trigger`, `requests`; extra: `usage` of the summary call, `context_size_before`. | no |
+| `compact_skipped` | A compaction was tried and did nothing: `reason`, `failed` (true if the summary call failed or was empty). Answers outstanding requests. | no |
 | `cancel` | Stop the running turn, and discard every `queued` event before it. | handled directly |
 | `cancelled`, `error` | A turn ended without a final reply. Records `seen`. | no |
 
@@ -180,6 +184,58 @@ whose body holds the text, and the same source rules apply as for any event.
   (`Molt.Router.resume_all/0` counts them as work).
 - A queued event counts for taint as soon as it is in the log, like any event,
   even though the model has not read it yet. That is the safe side.
+
+## Context compaction
+
+A log only grows, so a long conversation would exceed the model's window.
+Compaction is an event, never a rewrite: the log stays whole on disk, and
+`Molt.Context` builds a shorter view from it. Everything below is derivable from
+the log alone, so the canary (which reads the log from disk) builds the identical view.
+
+- **The event.** `compacted` carries the summary, `covers` (the id of the last event
+  it covers), and `facts` that code fills in from the covered events: counts of
+  messages, replies and evals, the files named in `code_changed` events, and the
+  commits promoted. In `extra` it carries the usage of the call that wrote the summary
+  and `context_size_before`.
+- **The view.** Starts from the latest `compacted` event. The summary is the first
+  user message, followed by the facts and one line saying the full history is still in
+  the log and how to read it with eval. Then every event after the covered one, exactly
+  as before: the model-experience order (`seen`) is computed over the whole log first
+  and only then is the covered part dropped. `queued` events are unaffected.
+- **The cut.** `Molt.Compact.plan/2` walks back from the newest event until the keep
+  budget (`MOLT_COMPACT_KEEP_TOKENS`, estimated from characters) is used; the newest
+  message is always kept. It then moves the cut back to a clean place: events before it
+  are a prefix of the view order, and no reply is separated from its eval results (a reply
+  with a missing result is never covered). A cut in the middle of a turn is allowed. If
+  nothing new would be covered, nothing is done ("nothing to cut").
+- **The summary.** One extra model call on the same view the next ordinary call would use
+  plus one final user message asking for the summary, so the whole prefix comes from the
+  prompt cache. The model must answer in text; any evals it asks for are ignored. The
+  skeleton is fixed: Goal; Constraints and preferences; Progress; Decisions and why; Open
+  items and next step. If the view already starts with a summary the model is asked to
+  update it. A focus text is added to the instruction. A failed or empty summary call
+  appends `compact_skipped` and the log carries on as it was.
+- **Triggers.** (1) A request: `/compact [focus]` or `Molt.Compact.request/1` from eval.
+  Both only append a `compact_request`, so a request from inside an eval cannot deadlock;
+  the loop performs it between the steps of a turn, or at once when idle. (2) Size: before a
+  model call, if the last reported context size is above `MOLT_COMPACT_AT_TOKENS`.
+  `Molt.Model.context_size/1` gives one number for every backend. Only a size reported
+  after the latest `compacted` or `compact_skipped` counts, so stale sizes and failed
+  attempts do not repeat. (3) A model call that fails with "prompt too long": compact and
+  retry once.
+- **Idle compaction.** The Anthropic cache keeps a prefix for a limited time (`MOLT_CACHE_TTL`,
+  `5m` or `1h`, the same lifetime on every breakpoint). A summary call made while the old
+  prefix is still cached costs a fraction of one made after it expired, and a conversation that
+  has gone quiet will expire. So, with `MOLT_IDLE_COMPACT` on (default: only with `1h`, never
+  for the openai backend), a loop that goes idle sets a timer for `cache lifetime - margin`
+  (`MOLT_IDLE_COMPACT_MARGIN_MS`, default 2 minutes), counted from the start of its last model
+  call (recorded in `extra["call_started_ms"]` of the `assistant` event). When it fires, if the
+  loop is still idle (no turn, request or follow-up) and the last reported size is above
+  `MOLT_IDLE_COMPACT_FLOOR_TOKENS` (default 30000), it compacts with trigger `idle`. The timer
+  lives in the process only, which is fine: a restarted loop rebuilds it from the log, and
+  never for a call whose cache has already run out. A turn starting cancels it. Because the size
+  counts only after the latest compaction attempt, it does not repeat until a new call reports.
+- **Taint.** The log is whole, so `Molt.Trust.tainted?/1` is unchanged by compaction.
 
 ## Loops and routing
 
@@ -376,8 +432,9 @@ Of the body:
   It holds against tainted loops because they have no eval at all.
 - Eval results are labelled trusted. Once eval can fetch outside content, those
   results need source labels too.
-- There is no context compaction. A long log will eventually exceed the model's
-  window. `Molt.Context` is the one function to change.
+- Compaction (see above) estimates sizes from characters (4 per token), does not count
+  the system prompt or tool definition in the keep budget, and cannot shrink a single
+  message that is larger than the window.
 - An eval that is cut off by a crash or a cancel is not re-run. The model is told
   it was interrupted and that its effects are unknown.
 - A subprocess that outlives its timeout is abandoned, not killed.

@@ -5,7 +5,14 @@ defmodule Molt.Context do
 
   Events of type `queued` (follow-ups waiting for the turn to end) are never
   shown: the loop turns them into ordinary messages when it delivers them.
+
+  If the log holds a `compacted` event (see `Molt.Compact`), the view starts from
+  the latest one: its summary, with the facts code worked out and a pointer to the
+  full log, as the first user message, then every event after the one it covers,
+  as usual. The view stays a function of the log alone, which the canary relies on.
   """
+
+  @max_files 40
 
   @doc """
   Returns the view of a log's events for `Molt.Model`.
@@ -99,7 +106,38 @@ defmodule Molt.Context do
       eval with no recorded result is shown as interrupted.
   """
   def messages(events) do
-    results = for %{"type" => "eval_result", "body" => body} <- events, into: %{}, do: {body["id"], body}
+    results = results(events)
+
+    case compaction(events) do
+      nil ->
+        events |> ordered() |> Enum.flat_map(fn {event, _} -> event_messages(event, results) end)
+
+      {compacted, covered} ->
+        # The order is worked out over the whole log, so that the part after the cut is
+        # exactly what it would have been without a compaction; only then is the covered part dropped.
+        kept = events |> ordered() |> Enum.filter(fn {_, i} -> i > covered end)
+        # A reply made before the compaction was made under a different prefix (the whole conversation, not
+        # the summary), so the API will not accept its reasoning blocks any more: they are marked, and the
+        # backend leaves them out. So are those made after it by code that did not record `reasoning_ok` (see
+        # `Molt.Model.Anthropic`): they went through the drop-all-reasoning fallback, so their reasoning is bound to
+        # a request that had none. Replies made after it under a request sent as built keep theirs.
+        at = events |> Enum.find_index(&(&1["id"] == compacted["id"]))
+        [summary_message(compacted) | Enum.flat_map(kept, fn {event, i} -> event |> event_messages(results) |> Enum.map(&mark_stale(&1, i < at or event["extra"]["reasoning_ok"] != true)) end)]
+
+    end
+  end
+
+  defp mark_stale(%{role: "assistant"} = message, true), do: Map.put(message, :stale_reasoning, true)
+  defp mark_stale(message, _), do: message
+
+  @doc "The eval results in a log, by eval id."
+  def results(events), do: for(%{"type" => "eval_result", "body" => body} <- events, into: %{}, do: {body["id"], body})
+
+  @doc """
+  The events as `{event, log_index}`, in the order the model experienced them
+  (see `messages/1`). Not shortened by any compaction.
+  """
+  def ordered(events) do
     index = events |> Enum.with_index() |> Map.new(fn {event, i} -> {event["id"], i} end)
 
     events
@@ -110,8 +148,54 @@ defmodule Molt.Context do
         seen -> {seen, 1, i}
       end
     end)
-    |> Enum.flat_map(fn {event, _} -> message(event, results) end)
   end
+
+  @doc """
+  The latest `compacted` event and the log index of the last event it covers, as
+  `{event, index}`, or nil. A compaction whose covered event is not in the log is ignored.
+  """
+  def compaction(events) do
+    with {compacted, _} <- events |> Enum.with_index() |> Enum.reverse() |> Enum.find(fn {e, _} -> e["type"] == "compacted" end),
+         covered when is_integer(covered) <- Enum.find_index(events, &(&1["id"] == compacted["body"]["covers"])) do
+      {compacted, covered}
+    else
+      _ -> nil
+    end
+  end
+
+  # The summary is the first message of the view, followed by the facts that code
+  # worked out from the covered events and a pointer to the full history.
+  defp summary_message(compacted) do
+    body = compacted["body"]
+    facts = body["facts"] || %{}
+
+    lines = [
+      "[The earlier part of this conversation was compacted to save context. This is the summary of it that you wrote.]",
+      "",
+      String.trim(body["summary"] || ""),
+      "",
+      "[Facts worked out by code from the #{facts["events"] || "?"} events covered (not part of your summary): " <>
+        "#{facts["messages"] || 0} messages received, #{facts["replies"] || 0} replies, #{facts["evals"] || 0} evals run" <>
+        files_fact(facts["files"]) <> commits_fact(facts["commits"]) <> ".]",
+      "[The full history is still in the log, which is never rewritten. Read it with eval: `Molt.Log.read(log)` " <>
+        "(the log id is in the system prompt) returns every event; the last one the summary covers has id #{body["covers"]}.]"
+    ]
+
+    user(Enum.join(lines, "\n"))
+  end
+
+  defp files_fact([_ | _] = files) do
+    {shown, rest} = Enum.split(files, @max_files)
+    "; files changed by promotions: " <> Enum.join(shown, ", ") <> if(rest == [], do: "", else: ", and #{length(rest)} more")
+  end
+
+  defp files_fact(_), do: ""
+
+  defp commits_fact([_ | _] = commits), do: "; commits promoted: " <> Enum.map_join(commits, "; ", fn c -> "#{c["commit"]} (#{c["summary"]})" end)
+  defp commits_fact(_), do: ""
+
+  @doc "The messages one event contributes to the view. `results` is `results/1`."
+  def event_messages(event, results), do: message(event, results)
 
   defp message(%{"type" => "assistant", "body" => body} = event, results) do
     evals = body["evals"] || []
@@ -122,6 +206,8 @@ defmodule Molt.Context do
 
   defp message(%{"type" => "eval_result"}, _), do: []
   defp message(%{"type" => "cancel"}, _), do: []
+  # Compaction bookkeeping: the summary is rendered by `messages/1` from the latest `compacted` event.
+  defp message(%{"type" => type}, _) when type in ["compacted", "compact_request", "compact_skipped"], do: []
   # A follow-up is shown only once it has been delivered, as an ordinary message (see `Molt.Loop`).
   defp message(%{"type" => "queued"}, _), do: []
   defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
@@ -132,8 +218,6 @@ defmodule Molt.Context do
   defp message(%{"type" => "error", "body" => body}, _), do: [user("[the previous turn ended with an error: #{body["reason"]}]")]
   # Unknown event types are skipped, so newer writers do not break older readers.
   defp message(_, _), do: []
-
-  @max_files 40
 
   # The note a promotion leaves in every conversation. Older notes have no "files".
   defp code_changed(body) do

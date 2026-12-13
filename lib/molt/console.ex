@@ -8,7 +8,7 @@ defmodule Molt.Console do
   the two: only the user who owns it can connect.
 
   Each line you send becomes a message in the `console` log, which the running
-  turn picks up at its next model call. `/later <text>` queues the text as a
+  turn picks up at its next model call. `/compact [focus]` asks for the context to be compacted (see `Molt.Compact`). `/later <text>` queues the text as a
   follow-up instead: it is held until the current turn has finished, then
   delivered as a message. `/cancel` stops the running turn and discards the
   follow-ups queued before it. Everything that happens in that log is printed back.
@@ -61,6 +61,13 @@ defmodule Molt.Console do
   def render(%{"type" => "code_changed", "body" => body}), do: "[code changed] #{body["summary"]} (#{body["commit"]})"
   def render(%{"type" => "error", "body" => body}), do: "[error] " <> indent(body["reason"] || "")
   def render(%{"type" => "cancelled"}), do: "[cancelled]"
+  def render(%{"type" => "compact_request", "body" => body}), do: "[compaction requested]" <> if(body["focus"], do: " focus: " <> indent(body["focus"]), else: "")
+
+  def render(%{"type" => "compacted", "body" => body, "extra" => extra}) do
+    "[compacted] #{body["facts"]["events"]} events summarised (#{body["trigger"]}); context was about #{extra["context_size_before"]} tokens\n      " <> indent(body["summary"] || "")
+  end
+
+  def render(%{"type" => "compact_skipped", "body" => body}), do: "[compaction skipped] " <> indent(body["reason"] || "")
   def render(%{"type" => "queued", "body" => %{"text" => text}}), do: "[queued] " <> indent(text)
   def render(%{"type" => "message", "source" => "console"}), do: nil
   def render(%{"type" => "message", "source" => source, "body" => %{"text" => text}}), do: "[#{source}] " <> indent(text)
@@ -132,7 +139,7 @@ defmodule Molt.Console do
 
     Molt.Log.subscribe(@log)
     :inet.setopts(socket, active: true)
-    :gen_tcp.send(socket, "molt console. Type a message, /later <text> to queue a follow-up, or /cancel to stop the current turn.\n")
+    :gen_tcp.send(socket, "molt console. Type a message, /later <text> to queue a follow-up, /compact [focus] to compact the context, or /cancel to stop the current turn.\n")
     loop(socket)
   end
 
@@ -141,6 +148,7 @@ defmodule Molt.Console do
 
     * empty        -> nothing
     * `/cancel`    -> a `cancel` event
+    * `/compact` or `/compact <focus>` -> a `compact_request` event: the loop compacts its context at the next safe point
     * `/later <text>` -> a `queued` event: a follow-up, delivered when the current turn has finished
     * a bare `/later` -> nothing is sent; returns `{:error, usage}`
     * anything else -> a `message` event
@@ -154,6 +162,14 @@ defmodule Molt.Console do
 
       "/cancel" ->
         Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
+        :ok
+
+      "/compact" ->
+        Molt.Compact.request(log, nil)
+        :ok
+
+      "/compact " <> focus ->
+        Molt.Compact.request(log, String.trim(focus))
         :ok
 
       "/later" ->

@@ -9,12 +9,31 @@ defmodule Molt.Model.Fake do
     * `eval: <code>`            -> asks for that code to be evaluated
     * `sleep: <ms>`             -> waits, then replies `slept`
     * `fail`                    -> returns an error
+    * `toolong...`              -> a "prompt is too long" error, until the view starts with a compaction summary
+    * a compaction request (see `Molt.Compact`) -> a summary; `FAKE_FAIL`, `FAKE_EVAL` and `FAKE_TOO_LONG` in its focus text make it fail, ask for an eval anyway, or say the prompt is too long
+    * with the `:fake_usage` setting on, every reply reports a usage (the view's characters over four)
     * anything else             -> replies `echo: <the text>`
   """
   @behaviour Molt.Model
 
   @impl true
-  def complete(%{messages: messages}) do
+  def complete(%{messages: messages} = view) do
+    reply = complete_(view)
+    # Reports a usage only when asked to (`:fake_usage`), so that most tests see an empty `extra`.
+    # The size is the view's characters over four, which is what compaction estimates with.
+    if Application.get_env(:molt, :fake_usage) do
+      with {:ok, r} <- reply do
+        chars = Enum.sum(for m <- messages, do: String.length(Map.get(m, :text, "")) + Enum.sum(for e <- Map.get(m, :evals, []), do: String.length(e["code"])))
+        {:ok, %{r | extra: Map.put(r.extra, "usage", %{"input_tokens" => div(chars, 4) + 10, "output_tokens" => 5})}}
+      end
+    else
+      reply
+    end
+  end
+
+  defp complete_(%{messages: messages}) do
+    compacted? = match?([%{role: "user", text: "[The earlier part of this conversation was compacted" <> _} | _], messages)
+
     # A message from another source arrives with a header line; the script ignores it.
     last =
       case messages |> Enum.reverse() |> Enum.find(&(not match?(%{role: "user", text: "[the " <> _}, &1))) do
@@ -23,10 +42,21 @@ defmodule Molt.Model.Fake do
       end
 
     case last do
+      # The request for a compaction summary (see `Molt.Compact`). `FAKE_FAIL` and `FAKE_EVAL` in the focus text steer it.
+      %{role: "user", text: "[context compaction] " <> instruction} ->
+        cond do
+          instruction =~ "FAKE_FAIL" -> {:error, :fake_failure}
+          instruction =~ "FAKE_TOO_LONG" -> {:error, {:http, 400, ~s({"error":{"message":"prompt is too long: 999999 tokens > 200000 maximum"}})}}
+          instruction =~ "FAKE_EVAL" -> reply("Summary text.", [%{"id" => "fake-" <> Molt.Event.new_id(), "code" => "raise \"must not run\""}])
+          true -> reply("## Goal\nfake summary" <> if(instruction =~ "update", do: " (updated)", else: "") <> "\n" <> (instruction |> String.split("\n") |> Enum.filter(&(&1 =~ "FOCUS:")) |> Enum.join("\n")))
+        end
+
       %{role: "result", text: text} -> reply("done: " <> text)
       %{role: "user", text: "eval: " <> code} -> reply("", [%{"id" => "fake-" <> Molt.Event.new_id(), "code" => code}])
       %{role: "user", text: "sleep: " <> ms} -> (Process.sleep(String.to_integer(String.trim(ms))); reply("slept"))
       %{role: "user", text: "fail"} -> {:error, :fake_failure}
+      # Refuses until the view starts with a compaction summary.
+      %{role: "user", text: "toolong" <> _} when not compacted? -> {:error, {:http, 400, ~s({"error":{"message":"prompt is too long: 999999 tokens > 200000 maximum"}})}}
       %{role: "user", text: text} -> reply("echo: " <> text)
       _ -> reply("echo:")
     end
