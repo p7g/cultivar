@@ -118,9 +118,11 @@ defmodule Molt.Context do
         kept = events |> ordered() |> Enum.filter(fn {_, i} -> i > covered end)
         # A reply made before the compaction was made under a different prefix (the whole conversation, not
         # the summary), so the API will not accept its reasoning blocks any more: they are marked, and the
-        # backend leaves them out. Replies made after it were made under this very view and keep theirs.
+        # backend leaves them out. So are those made after it by code that did not record `reasoning_ok` (see
+        # `Molt.Model.Anthropic`): they went through the drop-all-reasoning fallback, so their reasoning is bound to
+        # a request that had none. Replies made after it under a request sent as built keep theirs.
         at = events |> Enum.find_index(&(&1["id"] == compacted["id"]))
-        [summary_message(compacted) | Enum.flat_map(kept, fn {event, i} -> event |> event_messages(results) |> Enum.map(&mark_stale(&1, i < at)) end)]
+        [summary_message(compacted) | Enum.flat_map(kept, fn {event, i} -> event |> event_messages(results) |> Enum.map(&mark_stale(&1, i < at or event["extra"]["reasoning_ok"] != true)) end)]
 
     end
   end

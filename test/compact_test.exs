@@ -362,10 +362,10 @@ defmodule Molt.CompactTest do
     end
   end
   describe "reasoning blocks across a compaction" do
-    defp thinking_reply(text, tag) do
+    defp thinking_reply(text, tag, ok \\ true) do
       sha = Molt.Model.Anthropic.system_sha("sys")
       content = [%{"type" => "thinking", "thinking" => tag, "signature" => "sig-" <> tag}, %{"type" => "text", "text" => text}]
-      ev("assistant", %{"text" => text, "evals" => [], "seen" => nil}, %{"content" => content, "system_sha" => sha})
+      ev("assistant", %{"text" => text, "evals" => [], "seen" => nil}, %{"content" => content, "system_sha" => sha, "reasoning_ok" => ok})
     end
 
     test "replies made before the latest compaction lose their reasoning on the wire; later ones keep it" do
@@ -386,6 +386,17 @@ defmodule Molt.CompactTest do
       refute Enum.any?(blocks, &(&1["thinking"] == "old"))
       assert Enum.any?(blocks, &(&1["thinking"] == "new"))
       assert Enum.any?(blocks, &(&1["text"] == "before"))
+
+      # A reply made after the compaction by the drop-all-reasoning fallback, or by code that did not record
+      # whether the request was clean, has reasoning bound to a request that had none: it is not sent either.
+      for ok <- [false, nil] do
+        late = thinking_reply("late", "late", ok)
+        v = %{Molt.Context.build("l", events ++ [late]) | system: "sys"}
+        blocks = Molt.Model.Anthropic.to_wire(v)["messages"] |> Enum.flat_map(& &1["content"])
+        refute Enum.any?(blocks, &(&1["thinking"] == "late"))
+        assert Enum.any?(blocks, &(&1["text"] == "late"))
+        assert Enum.any?(blocks, &(&1["thinking"] == "new"))
+      end
 
       # Without a compaction nothing is dropped.
       plain = Molt.Model.Anthropic.to_wire(%{Molt.Context.build("l", [m1, before, m2]) | system: "sys"})

@@ -34,10 +34,14 @@ defmodule Molt.Model.Anthropic do
 
   @impl true
   def complete(view) do
-    with {:ok, response} <- send_messages(to_wire(view)) do
-      # Remember which system prompt this reply was made under. See `wire_message/2`.
-      {:ok, response |> from_wire() |> put_in([:extra, "system_sha"], system_sha(view.system))}
+    with {:ok, response, clean?} <- send_messages(to_wire(view)) do
+      # Remember which system prompt this reply was made under, and whether the request was sent as built.
+      # A reply's reasoning is bound to the exact prefix it was made under, so one made by the fallback
+      # (which drops all reasoning) must never have its own reasoning sent later. See `wire_message/2`.
+      extra = %{"system_sha" => system_sha(view.system), "reasoning_ok" => clean?}
+      {:ok, response |> from_wire() |> update_in([:extra], &Map.merge(&1, extra))}
     end
+
   end
 
   # The API ties each reasoning block to the conversation it was made in, and
@@ -46,14 +50,21 @@ defmodule Molt.Model.Anthropic do
   # about: send once more with no reasoning blocks at all.
   defp send_messages(body) do
     case post("/v1/messages", body) do
+      {:ok, response} ->
+        {:ok, response, true}
+
       {:error, {:http, 400, reason}} = error ->
-        if reason =~ "thinking" and reason =~ "bound to a different conversation",
-          do: post("/v1/messages", Map.update!(body, "messages", &Enum.map(&1, fn m -> %{m | "content" => without_thinking(m["content"])} end))),
-          else: error
+        if reason =~ "thinking" and reason =~ "bound to a different conversation" do
+          with {:ok, response} <- post("/v1/messages", Map.update!(body, "messages", &Enum.map(&1, fn m -> %{m | "content" => without_thinking(m["content"])} end))),
+               do: {:ok, response, false}
+        else
+          error
+        end
 
       other ->
         other
     end
+
   end
 
   # The breakpoint marker. Every breakpoint gets the same lifetime: the API requires longer ones to
@@ -154,11 +165,12 @@ defmodule Molt.Model.Anthropic do
   # exception. A reasoning block is only valid under the system prompt it was
   # made with, and this system's prompt changes only when `priv/prompt.md` is edited.
   # Blocks made under a different prompt (or before this was recorded) are left out.
+  # Also left out: a reply made by the fallback (`reasoning_ok` false), whose reasoning is bound to a request that had none.
   # The same for a reply made before the latest compaction (`stale_reasoning`, set by `Molt.Context`): it was
   # made under the whole earlier conversation, which the request no longer holds. Sending it would be refused
   # with "bound to a different conversation" and cost a call.
   defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra} = message, sha) do
-    {"assistant", if(extra["system_sha"] == sha and message[:stale_reasoning] != true, do: content, else: without_thinking(content))}
+    {"assistant", if(extra["system_sha"] == sha and message[:stale_reasoning] != true and extra["reasoning_ok"] != false, do: content, else: without_thinking(content))}
   end
 
   defp wire_message(%{role: "assistant", text: text, evals: evals}, _sha) do
