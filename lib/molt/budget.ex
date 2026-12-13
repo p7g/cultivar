@@ -15,6 +15,9 @@ defmodule Molt.Budget do
   @doc "Calls made in the current hour."
   def used, do: GenServer.call(__MODULE__, :used)
 
+  @doc "Model calls left in the current hour (never negative)."
+  def remaining, do: max(Molt.Config.get(:max_calls_per_hour) - used(), 0)
+
   @impl true
   def init(_), do: {:ok, %{hour: hour(), count: 0}}
 
