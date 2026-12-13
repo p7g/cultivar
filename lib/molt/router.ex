@@ -37,9 +37,9 @@ defmodule Molt.Router do
     end
   end
 
-  @doc "Starts a loop for every log that has unfinished work. Called at boot."
+  @doc "Starts a loop for every log that has unfinished work, or follow-ups waiting to be delivered. Called at boot."
   def resume_all do
-    for log <- Molt.Log.logs(), Molt.Loop.pending?(Molt.Log.read(log)), do: ensure_loop(log)
+    for log <- Molt.Log.logs(), Molt.Loop.work?(Molt.Log.read(log)), do: ensure_loop(log)
     :ok
   end
 end

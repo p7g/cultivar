@@ -30,7 +30,18 @@ sandbox. In another terminal:
 nc -U data/console.sock
 ```
 
-Type a message. `/cancel` stops the current turn.
+Type a message. A message sent while a turn is running is seen by the next
+model call. Two commands:
+
+| Line | Effect |
+| --- | --- |
+| `/later <text>` | queue `<text>` as a follow-up: it is held until the current turn has completely finished, then delivered as an ordinary message (all follow-ups at once, oldest first). If nothing is running it is delivered at once. |
+| `/cancel` | stop the current turn, and discard the follow-ups queued before it |
+
+Events in a conversation log: `message` and `event` (wake the loop), `queued`
+(a follow-up waiting for the turn to end; never shown to the model),
+`assistant`, `eval_result`, `evals_started`, `code_changed`, `cancel`,
+`cancelled` and `error`. DESIGN.md describes each.
 
 Without a sandbox (macOS, or Linux without bubblewrap):
 
