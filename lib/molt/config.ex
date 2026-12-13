@@ -41,9 +41,13 @@ defmodule Molt.Config do
   defp default(:eval_max_heap_mb), do: int("MOLT_EVAL_MAX_HEAP_MB", 512)
   defp default(:subprocess_timeout_ms), do: int("MOLT_SUBPROCESS_TIMEOUT_MS", 600_000)
 
-  # Context compaction (see `Molt.Compact`). Tokens are estimated from characters (4 per token) where nothing better is known.
+  # Context compaction (see `Molt.Compact`). Tokens are estimated from characters where nothing better is known (see `Molt.Compact.tokens_per_char/1`, which calibrates against the size the last call reported).
   # How much of the newest conversation stays verbatim when the older part is replaced by a summary.
   defp default(:compact_keep_tokens), do: int("MOLT_COMPACT_KEEP_TOKENS", 20_000)
+  # The size of the request that writes a summary when the whole view cannot be sent (the prompt was too long, or
+  # a summary call was refused as too long): the covered part of the conversation, each message cut to its first and last
+  # lines, oldest cut hardest, until it fits in this many tokens (not counting the system prompt and the instruction).
+  defp default(:compact_summary_budget_tokens), do: int("MOLT_COMPACT_SUMMARY_BUDGET_TOKENS", 60_000)
   # Compact before a model call when the last reported context size is above this. Windows differ per model.
   defp default(:compact_at_tokens), do: int("MOLT_COMPACT_AT_TOKENS", 100_000)
 
