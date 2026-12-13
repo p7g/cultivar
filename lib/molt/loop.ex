@@ -74,7 +74,7 @@ defmodule Molt.Loop do
   end
 
   @doc "True if a loop has anything to do: a turn to run, or follow-ups to deliver."
-  def work?(events), do: pending?(events) or undelivered(events) != []
+  def work?(events), do: pending?(events) or undelivered(events) != [] or Molt.Compact.requested?(events)
 
   defp after_id(events, nil), do: events
 
@@ -108,6 +108,9 @@ defmodule Molt.Loop do
   # Does not wake the loop by itself, but an idle loop delivers it at once. During a turn
   # this does nothing: the turn's end looks at the log again.
   def handle_info({:event, %{"type" => "queued"}}, state), do: {:noreply, maybe_start(state)}
+
+  # A request for compaction is performed at the next safe point: at once if idle, otherwise between steps of the turn.
+  def handle_info({:event, %{"type" => "compact_request"}}, state), do: {:noreply, maybe_start(state)}
 
   def handle_info({:event, event}, state) do
     {:noreply, if(Molt.Event.wake?(event), do: maybe_start(state), else: state)}
@@ -145,7 +148,7 @@ defmodule Molt.Loop do
     events = Molt.Log.read(state.log)
 
     cond do
-      pending?(events) ->
+      pending?(events) or Molt.Compact.requested?(events) ->
         %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :step, [state.log, 0])}
 
       (queued = undelivered(events)) != [] ->
@@ -181,15 +184,29 @@ defmodule Molt.Loop do
         append(log, "loop", "evals_started", %{"assistant" => deferred["id"]})
         run(log, deferred["body"]["evals"], events, n)
 
+      # A safe point: nothing is running and every reply has its results. It is also the only place a
+      # request made from inside an eval can be performed, since that eval's own turn is this task.
+      Molt.Compact.requested?(events) ->
+        Molt.Compact.perform(log, repair(log, events), trigger: "request")
+        Molt.Loop.step(log, n)
+
       not pending?(events) ->
         :ok
 
       true ->
-        think(log, repair(log, events), n)
+        events = repair(log, events)
+        events = if Molt.Compact.size_due?(events), do: compact(log, events, "size"), else: events
+        think(log, events, n, false)
     end
   end
 
-  defp think(log, events, n) do
+  # Compacts, then returns the log as it is now. Whatever happened is in the log.
+  defp compact(log, events, trigger) do
+    Molt.Compact.perform(log, events, trigger: trigger)
+    Molt.Log.read(log)
+  end
+
+  defp think(log, events, n, retried?) do
     seen = List.last(events)["id"]
 
     case Molt.Model.complete(Molt.Context.build(log, events)) do
@@ -197,8 +214,16 @@ defmodule Molt.Loop do
         append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => reply.extra})
         if reply.evals == [], do: :ok, else: run(log, reply.evals, events, n)
 
+      # The prompt did not fit: compact and try once more.
       {:error, reason} ->
-        finish(log, "error", %{"reason" => inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
+        if not retried? and Molt.Compact.too_long?(reason) do
+          case Molt.Compact.perform(log, events, trigger: "too_long") do
+            {:ok, _} -> think(log, Molt.Log.read(log), n, true)
+            {:skipped, why} -> finish(log, "error", %{"reason" => "the prompt is too long and it could not be compacted (#{why}): " <> inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
+          end
+        else
+          finish(log, "error", %{"reason" => inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
+        end
     end
   end
 

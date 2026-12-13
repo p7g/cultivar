@@ -23,7 +23,33 @@ defmodule Molt.Model do
     with :ok <- Molt.Budget.spend(), do: backend().complete(view)
   end
 
+  @doc """
+  The size, in tokens, of the context of the call that produced a reply, in one
+  number that means the same for every backend: Anthropic's input plus cache read
+  plus cache write tokens, or Chat Completions' `prompt_tokens`. Takes a reply's
+  `extra` (as stored in an `assistant` event) and returns nil if it has no usage.
+  Derived from the usage, so it also works for events written before it was recorded.
+  """
+  def context_size(%{"usage" => %{} = usage}) do
+    cond do
+      is_integer(usage["prompt_tokens"]) ->
+        usage["prompt_tokens"]
+
+      is_integer(usage["input_tokens"]) ->
+        usage["input_tokens"] + int(usage["cache_read_input_tokens"]) + int(usage["cache_creation_input_tokens"])
+
+      true ->
+        nil
+    end
+  end
+
+  def context_size(_), do: nil
+
+  defp int(n) when is_integer(n), do: n
+  defp int(_), do: 0
+
   @doc "The backend module in use."
+
   def backend do
     case Molt.Config.get(:backend) do
       "fake" -> Molt.Model.Fake
