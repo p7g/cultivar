@@ -28,6 +28,7 @@ defmodule Molt.Model do
     case Molt.Config.get(:backend) do
       "fake" -> Molt.Model.Fake
       "anthropic" -> Molt.Model.Anthropic
+      "openai" -> Molt.Model.OpenAI
     end
   end
 end

@@ -13,11 +13,13 @@ defmodule Molt.Config do
   defp default(:root), do: Path.expand(System.get_env("MOLT_ROOT") || File.cwd!())
   # Logs, worktrees and the heartbeat file.
   defp default(:data_dir), do: Path.expand(System.get_env("MOLT_DATA") || "data", get(:root))
-  # "anthropic" or "fake".
+  # "anthropic", "openai" (Chat Completions) or "fake".
   defp default(:backend), do: System.get_env("MOLT_BACKEND") || "anthropic"
   defp default(:model_id), do: System.get_env("MOLT_MODEL_ID") || "claude-sonnet-5-5"
-  defp default(:api_base), do: System.get_env("MOLT_API_BASE") || "https://api.anthropic.com"
+  defp default(:api_base), do: System.get_env("MOLT_API_BASE") || if(get(:backend) == "openai", do: "https://api.openai.com/v1", else: "https://api.anthropic.com")
   defp default(:api_key), do: System.get_env("ANTHROPIC_API_KEY")
+  # The key for the "openai" backend when it connects directly (with a gateway no key is sent).
+  defp default(:openai_api_key), do: System.get_env("MOLT_API_KEY")
   # The gateway's socket file. When set, model calls go there and no key is ever sent.
   defp default(:api_socket), do: System.get_env("MOLT_API_SOCKET")
   # The console listens on a localhost port (0 turns that off) and, if set, on a socket file.

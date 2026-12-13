@@ -39,12 +39,18 @@ defmodule T do
   def texts(events), do: for(%{"type" => "assistant", "body" => %{"text" => text, "evals" => []}} <- events, do: text)
   def types(events), do: Enum.map(events, & &1["type"])
 
+  # Restores what was set before (the suite sets some keys to nil on purpose, so that the
+  # environment of the machine running it, such as MOLT_API_SOCKET, never reaches a test).
   def with_env(key, value, fun) do
+    previous = Application.fetch_env(:molt, key)
     Application.put_env(:molt, key, value)
     try do
       fun.()
     after
-      Application.delete_env(:molt, key)
+      case previous do
+        {:ok, old} -> Application.put_env(:molt, key, old)
+        :error -> Application.delete_env(:molt, key)
+      end
     end
   end
 end

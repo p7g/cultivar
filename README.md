@@ -46,7 +46,25 @@ or using the network.
 To try it with no model and no key: `MOLT_BACKEND=fake kernel/run.sh`. The
 "model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
 
+### Using DeepSeek (or another Chat Completions API)
+
+Give the gateway the provider's key and base URL, and tell the node to use the
+`openai` backend:
+
+```sh
+printf '%s' 'your-deepseek-key' > ~/.molt/openai_key && chmod 600 ~/.molt/openai_key
+MOLT_GATEWAY_OPENAI_UPSTREAM=https://api.deepseek.com MOLT_BACKEND=openai MOLT_MODEL_ID=deepseek-flash kernel/run.sh
+```
+
+The node posts to `/chat/completions` on the gateway's socket and sends no
+credentials. DeepSeek thinks by default and refuses a request that carries tools
+unless the `reasoning_content` of every earlier assistant message is sent back
+unchanged, so the backend stores each raw assistant message and replays it as it
+arrived. A conversation begun under another backend has no such messages to
+replay, so start a new one after switching.
+
 ## Where things live
+
 
 | Place | What | Who can touch it |
 | --- | --- | --- |
@@ -66,8 +84,10 @@ For the node (passed into the sandbox):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MOLT_BACKEND` | `anthropic` | `anthropic` or `fake` |
-| `MOLT_MODEL_ID` | `claude-sonnet-5-5` | model to call |
+| `MOLT_BACKEND` | `anthropic` | `anthropic`, `openai` (APIs that follow OpenAI's Chat Completions, such as DeepSeek) or `fake` |
+| `MOLT_MODEL_ID` | `claude-sonnet-5-5` | model to call; for DeepSeek, `deepseek-flash` |
+| `MOLT_API_BASE` | `https://api.anthropic.com`, or `https://api.openai.com/v1` with the `openai` backend | where to connect when there is no gateway |
+| `MOLT_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
 | `MOLT_DATA` | `<checkout>/data` | data directory |
 | `MOLT_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
 | `MOLT_EVAL_TIMEOUT_MS` | `300000` | default time limit for an eval |
