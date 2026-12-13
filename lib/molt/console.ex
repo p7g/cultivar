@@ -77,7 +77,9 @@ defmodule Molt.Console do
 
   @impl true
   def init(_) do
-    options = [:binary, packet: :line, active: false]
+    # Raw packets: lines are assembled by `feed/3`. With `packet: :line` a line longer than the socket's
+    # receive buffer (1,460 bytes by default) is delivered in pieces, each of which would be taken for a line.
+    options = [:binary, packet: :raw, active: false]
 
     tcp =
       case Molt.Config.get(:console_port) do
@@ -143,6 +145,40 @@ defmodule Molt.Console do
     loop(socket)
   end
 
+  @max_line 1_048_576
+
+  @doc "The longest line the console takes, in bytes (the newline not counted). A longer line is refused, not split."
+  def max_line, do: @max_line
+
+  @doc """
+  Assembles lines from what a socket delivered. `state` is `{unfinished_tail, skipping?}` (start with `{"", false}`);
+  returns `{items, state}` where each item is `{:line, text}` or `:too_long`, oldest first.
+  A line above `limit` bytes yields one `:too_long` as soon as it is known to be too long, and the rest of that line is skipped.
+  """
+  def feed(state, data, limit \\ @max_line), do: feed(state, data, limit, [])
+
+  defp feed({buffer, skip}, data, limit, acc) do
+    case :binary.split(data, "\n") do
+      [_] when skip ->
+        {Enum.reverse(acc), {"", true}}
+
+      [rest] ->
+        tail = buffer <> rest
+
+        if byte_size(tail) > limit,
+          do: {Enum.reverse([:too_long | acc]), {"", true}},
+          else: {Enum.reverse(acc), {tail, false}}
+
+      [_, more] when skip ->
+        feed({"", false}, more, limit, acc)
+
+      [head, more] ->
+        line = buffer <> head
+        item = if byte_size(line) > limit, do: :too_long, else: {:line, line}
+        feed({"", false}, more, limit, [item | acc])
+    end
+  end
+
   @doc """
   Acts on one line typed at the console, for the console log (or `log`).
 
@@ -186,19 +222,26 @@ defmodule Molt.Console do
   end
 
   @doc false
-  def loop(socket) do
+  def loop(socket, state \\ {"", false}) do
     receive do
-      {:tcp, ^socket, line} ->
-        case handle_line(line) do
-          {:error, text} -> :gen_tcp.send(socket, text <> "\n")
-          :ok -> :ok
+      {:tcp, ^socket, data} ->
+        {items, state} = feed(state, data)
+
+        for item <- items do
+          reply =
+            case item do
+              {:line, line} -> handle_line(String.replace_invalid(line))
+              :too_long -> {:error, "error: that line is longer than #{@max_line} bytes; it was not sent"}
+            end
+
+          with {:error, text} <- reply, do: :gen_tcp.send(socket, text <> "\n")
         end
 
-        Molt.Console.loop(socket)
+        Molt.Console.loop(socket, state)
 
       {:event, event} ->
         for line <- List.wrap(render(event)), do: :gen_tcp.send(socket, line <> "\n")
-        Molt.Console.loop(socket)
+        Molt.Console.loop(socket, state)
 
       {:tcp_closed, ^socket} ->
         :ok

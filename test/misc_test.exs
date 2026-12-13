@@ -88,3 +88,87 @@ defmodule Molt.ConsoleTest do
     File.rm(path)
   end
 end
+
+defmodule Molt.ConsoleLineTest do
+  use ExUnit.Case
+
+  # Issue 10: with `packet: :line` and the default 1,460-byte buffer a long line arrived in pieces.
+  defp with_console(fun) do
+    path = Path.join(System.tmp_dir!(), "molt-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+
+    T.with_env(:console_socket, path, fn ->
+      start_supervised!(Molt.Console)
+      {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :raw, active: false])
+      assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+
+      try do
+        fun.(socket)
+      after
+        :gen_tcp.close(socket)
+        File.rm(path)
+      end
+    end)
+  end
+
+  # The console messages whose text contains `token`, once the log has settled.
+  defp messages(token) do
+    Process.sleep(300)
+    for %{"type" => "message", "source" => "console", "body" => %{"text" => text}} <- Molt.Log.read("console"), text =~ token, do: text
+  end
+
+  defp token, do: "tok#{System.unique_integer([:positive])}x"
+
+  test "a line of 10,000 bytes is one message with the whole text" do
+    with_console(fn socket ->
+      tok = token()
+      text = tok <> String.duplicate("a", 10_000)
+      :ok = :gen_tcp.send(socket, text <> "\n")
+      assert messages(tok) == [text]
+    end)
+  end
+
+  test "a line of 200,000 bytes is one message with the whole text" do
+    with_console(fn socket ->
+      tok = token()
+      text = tok <> String.duplicate("b", 200_000)
+      :ok = :gen_tcp.send(socket, text <> "\n")
+      assert messages(tok) == [text]
+    end)
+  end
+
+  test "two lines in one write are two messages, and a line in two writes is one" do
+    with_console(fn socket ->
+      tok = token()
+      :ok = :gen_tcp.send(socket, "#{tok} one\n#{tok} two\n")
+      assert messages(tok) == ["#{tok} one", "#{tok} two"]
+
+      tok2 = token()
+      :ok = :gen_tcp.send(socket, tok2 <> " first half, ")
+      Process.sleep(100)
+      :ok = :gen_tcp.send(socket, "second half\n")
+      assert messages(tok2) == [tok2 <> " first half, second half"]
+    end)
+  end
+
+  test "a line above the limit is refused with a reply and produces no message" do
+    with_console(fn socket ->
+      tok = token()
+      :ok = :gen_tcp.send(socket, tok <> String.duplicate("d", Molt.Console.max_line + 10) <> "\n")
+      assert {:ok, "error: that line is longer than" <> _} = :gen_tcp.recv(socket, 0, 5_000)
+      assert messages(tok) == []
+
+      # the console carries on with the next line
+      :ok = :gen_tcp.send(socket, "#{tok} after\n")
+      assert messages(tok) == ["#{tok} after"]
+    end)
+  end
+
+  test "feed/3 keeps the unfinished tail and skips the rest of a refused line once" do
+    assert Molt.Console.feed({"", false}, "ab\ncd") == {[{:line, "ab"}], {"cd", false}}
+    assert Molt.Console.feed({"cd", false}, "e\n\nf\n") == {[{:line, "cde"}, {:line, ""}, {:line, "f"}], {"", false}}
+    assert {[:too_long], {"", true}} = Molt.Console.feed({"", false}, "123456", 5)
+    assert {[], {"", true}} = Molt.Console.feed({"", true}, "more")
+    assert {[{:line, "ok"}], {"", false}} = Molt.Console.feed({"", true}, "rest\nok\n")
+    assert {[:too_long, {:line, "ok"}], {"", false}} = Molt.Console.feed({"", false}, "123456\nok\n", 5)
+  end
+end
