@@ -368,7 +368,8 @@ defmodule Cultivar.NoticesTest do
       with_console(fn path ->
         first = connect(path)
         assert line(first) == "[notice] waiting for you " <> tok
-        assert Cultivar.Notices.unseen() == []
+        # The console records that a notice was shown just after sending it, so wait for that.
+        T.await("notices", fn _ -> Cultivar.Notices.unseen() == [] end)
         :gen_tcp.close(first)
 
         second = connect(path)
