@@ -23,6 +23,8 @@
 #                     Needed when the toolchain lives under your home directory
 #                     through shims (asdf, mise): for example "$HOME/.asdf".
 #   MOLT_API_SOCKET   the gateway's socket file on the host, if there is one.
+#   MOLT_NODE_LINK_DIR  the directory of the link's socket files on the host, in a
+#                     cluster (see kernel/link.exs). Set by kernel/run.sh.
 
 set -eu
 
@@ -94,12 +96,32 @@ for name in TERM MIX_ENV ELIXIR_ERL_OPTIONS; do
   [ -n "${!name:-}" ] && args+=(--setenv "$name" "${!name}")
 done
 for name in $(compgen -e MOLT_); do
-  case "$name" in MOLT_STATE | MOLT_GATEWAY_* | MOLT_SANDBOX* | MOLT_API_SOCKET) ;; *) args+=(--setenv "$name" "${!name}") ;; esac
+  case "$name" in MOLT_STATE | MOLT_GATEWAY_* | MOLT_CLUSTER_* | MOLT_SANDBOX* | MOLT_API_SOCKET | MOLT_NODE_LINK_DIR | MOLT_NODE_COOKIE_FILE) ;; *) args+=(--setenv "$name" "${!name}") ;; esac
 done
 
 # The gateway's socket, shown at a fixed place inside.
+shared=""
 if [ -n "${MOLT_API_SOCKET:-}" ]; then
-  args+=(--ro-bind "$(dirname "$MOLT_API_SOCKET")" /run/molt --setenv MOLT_API_SOCKET "/run/molt/$(basename "$MOLT_API_SOCKET")")
+  shared="$(dirname "$MOLT_API_SOCKET")"
+  args+=(--ro-bind "$shared" /run/molt --setenv MOLT_API_SOCKET "/run/molt/$(basename "$MOLT_API_SOCKET")")
+fi
+
+# The link's sockets to the other nodes of a cluster, in the same place. They
+# are the node's only way to its peers; where each one leads is decided outside.
+if [ -n "${MOLT_NODE_LINK_DIR:-}" ]; then
+  if [ -z "$shared" ]; then
+    args+=(--ro-bind "$MOLT_NODE_LINK_DIR" /run/molt)
+  elif [ "$shared" != "$MOLT_NODE_LINK_DIR" ]; then
+    echo "sandbox: the gateway's socket and the link's sockets must be in the same directory" >&2
+    exit 1
+  fi
+  args+=(--setenv MOLT_NODE_LINK_DIR /run/molt)
+fi
+
+# The cluster's shared secret, as a file. Never as an argument or a variable
+# here: this command line can be read by every user of the machine.
+if [ -n "${MOLT_NODE_COOKIE_FILE:-}" ]; then
+  args+=(--ro-bind "$MOLT_NODE_COOKIE_FILE" /run/molt-cookie --setenv MOLT_NODE_COOKIE_FILE /run/molt-cookie)
 fi
 
 exec bwrap "${args[@]}" --chdir "$ROOT" -- "$@"

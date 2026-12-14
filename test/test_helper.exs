@@ -85,4 +85,4 @@ ExUnit.after_suite(fn _ ->
   Application.stop(:molt)
   File.rm_rf!(data)
 end)
-ExUnit.start(exclude: [:acceptance, :sandbox], capture_log: true)
+ExUnit.start(exclude: [:acceptance, :sandbox, :cluster], capture_log: true)

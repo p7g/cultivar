@@ -76,12 +76,35 @@ unchanged, so the backend stores each raw assistant message and replays it as it
 arrived. A conversation begun under another backend has no such messages to
 replay, so start a new one after switching.
 
+### Several machines as one cluster
+
+Nodes on different machines can be joined, so that a process on one can call a
+process on another. Each node still has no network: `kernel/link.exs` carries
+the traffic across the sandbox boundary, to the machines you list and no
+others. On every machine, put the same shared secret in `~/.molt/cookie`
+(letters, digits, `-` and `_`; readable only by you), then start each one with
+its own name, the address the others reach it at, and the others' addresses:
+
+```sh
+# on the machine called mac
+MOLT_CLUSTER_NAME=mac MOLT_CLUSTER_LISTEN=100.64.0.1:9100 \
+MOLT_CLUSTER_PEERS=vps=100.64.0.2:9100,desk=100.64.0.3:9100 kernel/run.sh
+```
+
+The node is then `molt@mac.molt`, and its peers `molt@vps.molt` and
+`molt@desk.molt`. Use addresses on a private network between the machines,
+such as a tailnet, and let only those machines reach the port: connected nodes
+can run code on each other, so every machine in the list is trusted as much as
+this one. So far this is the plumbing only. Nodes can be connected and can call
+each other, but molt does not yet place logs on nodes or carry a promotion
+from one node to the rest.
+
 ## Where things live
 
 
 | Place | What | Who can touch it |
 | --- | --- | --- |
-| `~/.molt/` | the key, budget counters, usage log, gateway log | you and the gateway |
+| `~/.molt/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
 | `kernel/`, `mix.exs` | gateway, sandbox, watchdog, smoke test, invariants | you; read-only to the node |
 | everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
@@ -126,6 +149,10 @@ For the kernel (never passed to the node):
 | `MOLT_GATEWAY_TOOLS` | none | kinds of provider-run tool the node may ask for, such as `web_search,web_fetch`. By default the gateway refuses every tool the provider would run itself, because it is a way out of the sandbox |
 | `MOLT_GATEWAY_BETAS` | none | `anthropic-beta` values the node may send |
 | `MOLT_GATEWAY_FIELDS` | none | extra top-level request fields the node may send, beyond the ones the gateway knows |
+| `MOLT_CLUSTER_NAME` | unset | this node's name in a cluster, such as `mac`. Setting it turns the cluster on |
+| `MOLT_CLUSTER_LISTEN` | none | `address:port` the other machines connect to. An address of this machine, not a name and not `0.0.0.0` |
+| `MOLT_CLUSTER_PEERS` | none | the other machines, as `name=host:port,name=host:port`. The node is told the names only |
+| `MOLT_NODE_TICK` | `20` | seconds, roughly, before a peer that has gone silent is noticed |
 | `MOLT_SANDBOX` | `on` | `on` or `off` |
 | `MOLT_SANDBOX_RO` | none | extra read-only directories, `:`-separated; needed if your Elixir comes from shims under your home directory, e.g. `$HOME/.asdf` |
 
@@ -136,6 +163,7 @@ mix test                      # unit tests and the gateway, about 26 seconds on 
 mix test --exclude kernel     # what a promotion runs: everything but the gateway's own tests, about 9 seconds
 mix test --only acceptance    # a live node under the watchdog, a few minutes
 mix test --only sandbox       # the full system, sandboxed, trying to get out (Linux)
+mix test --only cluster       # three sandboxed nodes on this machine as one cluster (Linux)
 ```
 
 The gateway's own tests (`test/gateway_test.exs`, tagged `:kernel`) start a real
@@ -159,7 +187,7 @@ outside processes.
 ## Layout
 
 ```
-kernel/     frozen: run.sh, gateway, sandbox, watchdog, smoke test, invariants.
+kernel/     frozen: run.sh, gateway, sandbox, link, watchdog, smoke test, invariants.
 lib/molt/   the body: everything the agent can rewrite.
 priv/       the system prompt.
 test/       unit, acceptance and sandbox tests.
