@@ -70,8 +70,8 @@ defmodule Molt.AcceptanceTest do
     end)
 
     step("tells every conversation that the code changed", fn ->
-      assert ask(console, ~s|eval: Molt.Log.read("console") \|> Enum.count(&(&1["type"] == "code_changed"))|) == "molt> done: => 3"
-      assert ask(console, ~s|eval: Molt.Log.read("console") \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|) == ~s|molt> done: => ["lib/molt/hello.ex"]|
+      assert ask(console, ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.count(&(&1["type"] == "code_changed"))|) == "molt> done: => 3"
+      assert ask(console, ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|) == ~s|molt> done: => ["lib/molt/hello.ex"]|
     end)
 
     step("unloads a module whose file is deleted", fn ->
@@ -189,18 +189,21 @@ defmodule Molt.AcceptanceTest do
       # Around the last promotion: the reply that asked for it, the note sent to every log, the
       # promote's result, then the reply the canary obtained, which had read up to the asking reply.
       code =
-        ~s|ev = Molt.Log.read("console"); i = length(ev) - 1 - Enum.find_index(Enum.reverse(ev), & &1["body"]["promoted"]); | <>
+        ~s|ev = Molt.Log.read(Process.get(:molt_turn).log); i = length(ev) - 1 - Enum.find_index(Enum.reverse(ev), & &1["body"]["promoted"]); | <>
           ~s|[p, c, e, a] = Enum.slice(ev, i - 2, 4); {Enum.map_join([p, c, e, a], ",", & &1["type"]), a["body"]["seen"] == p["id"], e["body"]["promoted"] == #{inspect(head(root))}}|
 
       assert ask(console, "eval: " <> code) == ~s|molt> done: => {"assistant,code_changed,eval_result,assistant", true, true}|
     end)
 
     step("is restarted by the watchdog when it stops responding", fn ->
+      # A connection has a conversation of its own (not the log `console`): note which, to read it after the restart.
+      "molt> done: => " <> quoted = ask(console, "eval: Process.get(:molt_turn).log")
+      {conversation, _} = Code.eval_string(quoted)
       frozen = node_pid(root)
       {_, 0} = System.cmd("kill", ["-STOP", frozen])
       console = reconnect(root, port, frozen)
       assert ask(console, "back?") == "molt> echo: back?"
-      assert ask(console, "eval: {Molt.A.name(), length(Molt.Log.read(\"console\")) > 20}") == ~s|molt> done: => {"A", true}|
+      assert ask(console, "eval: {Molt.A.name(), length(Molt.Log.read(#{inspect(conversation)})) > 20}") == ~s|molt> done: => {"A", true}|
       :gen_tcp.close(console)
     end)
 

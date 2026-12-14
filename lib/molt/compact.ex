@@ -33,7 +33,7 @@ defmodule Molt.Compact do
 
     * a request (console `/compact [focus]`, or `request/2` from eval);
     * size: before a model call, if the last reported context size is above
-      `:compact_at_tokens`. "Last reported" means the newest `assistant` event after
+      the threshold of `Molt.Window` (`:compact_at`: tokens or a share of the context window). "Last reported" means the newest `assistant` event after
       the latest `compacted` or `compact_skipped` event, so a stale size from before a
       compaction never triggers another one, and a failed attempt is not repeated
       until a new call has reported;
@@ -149,12 +149,11 @@ defmodule Molt.Compact do
     end
   end
 
-  @doc "True if the last reported size is above the `:compact_at_tokens` setting."
-
+  @doc "True if the last reported size is above the threshold (`Molt.Window.threshold/1`: the `:compact_at` setting against the model's window)."
   def size_due?(events) do
     case last_size(events) do
       nil -> false
-      size -> size > Molt.Config.get(:compact_at_tokens)
+      size -> size > Molt.Window.tokens()
     end
   end
 

@@ -52,8 +52,26 @@ defmodule Molt.Config do
   # a summary call was refused as too long): the covered part of the conversation, each message cut to its first and last
   # lines, oldest cut hardest, until it fits in this many tokens (not counting the system prompt and the instruction).
   defp default(:compact_summary_budget_tokens), do: int("MOLT_COMPACT_SUMMARY_BUDGET_TOKENS", 60_000)
-  # Compact before a model call when the last reported context size is above this. Windows differ per model.
-  defp default(:compact_at_tokens), do: int("MOLT_COMPACT_AT_TOKENS", 100_000)
+  # Compact before a model call when the last reported context size is above this: tokens ("300000") or a share of
+  # the context window ("70%"). Default 300000. See `Molt.Window`, which also says how the window is found.
+  defp default(:compact_at) do
+    case System.get_env("MOLT_COMPACT_AT") do
+      nil -> {:tokens, Molt.Window.default()}
+      text -> with :error <- Molt.Window.parse(text), do: {:tokens, Molt.Window.default()}
+    end
+  end
+
+  # How long after a failed question to the gateway about the model's window it may be asked again, in ms
+  # (MOLT_WINDOW_RETRY_MS, default 300000). See `Molt.Window`.
+  defp default(:window_retry_ms), do: int("MOLT_WINDOW_RETRY_MS", Molt.Window.default_retry_ms())
+
+  # The context window in tokens, if the owner states it (it then overrides what the provider says); nil if not set.
+  defp default(:context_window) do
+    case System.get_env("MOLT_CONTEXT_WINDOW") do
+      nil -> nil
+      text -> with {n, ""} when n > 0 <- Integer.parse(String.trim(text)), do: n, else: (_ -> nil)
+    end
+  end
 
   # How long the Anthropic prompt cache keeps what it has stored: "5m" (the API's default) or "1h".
   # With "1h" every breakpoint asks for `ttl: "1h"`, which is dearer to write but outlasts a quiet hour.

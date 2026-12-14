@@ -31,6 +31,12 @@ defmodule T do
 
   def log, do: "test:" <> Molt.Event.new_id()
 
+  @doc """
+  Marks the notices that exist as shown. A console connection shows unseen notices (see `Molt.Notices`) after its
+  greeting, and a test that reads the connection line by line must not meet notices that other tests left in the log.
+  """
+  def quiet_notices, do: Molt.Notices.mark_all_shown()
+
   def message(log, text, source \\ "console") do
     {:ok, event} = Molt.Router.deliver(%{"log" => log, "source" => source, "type" => "message", "body" => %{"text" => text}})
     event

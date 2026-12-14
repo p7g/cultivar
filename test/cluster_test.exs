@@ -166,7 +166,9 @@ defmodule Molt.ClusterTest do
                ~s|{:ok, "done: => 42"}|
 
       # The receiving node wrote down where the message came from; the sender had no say in it.
-      assert inside(b, ~s|hd(Molt.Log.read("job-1"))["source"]|) == ~s|"node:a:console"|
+      # (The sending log is a's conversation: each console connection starts one of its own.)
+      {a_log, _} = Code.eval_string(inside(a, "Process.get(:molt_turn).log"))
+      assert inside(b, ~s|hd(Molt.Log.read("job-1"))["source"]|) == inspect("node:a:" <> a_log)
       assert inside(b, ~s|Molt.Trust.tainted?(Molt.Log.read("job-1"))|) == "false"
       assert inside(a, ~s|{"b", "job-1"} in Molt.Cluster.logs()|) == "true"
       assert inside(a, ~s|Molt.Cluster.tell("c", "note-1", "hello from a")|) == ":ok"
@@ -251,7 +253,7 @@ defmodule Molt.ClusterTest do
       wait_for(fn -> inside(c, "Enum.sort(Molt.Cluster.connected())") == ~s|["a", "b"]| end, 300)
 
       diverged =
-        ~s|Enum.any?(Molt.Log.read("console"), &(&1["type"] == "event" and &1["body"]["kind"] == "cluster_diverged"))|
+        ~s|Enum.any?(Molt.Log.read("notices"), &(&1["type"] == "event" and &1["body"]["kind"] == "cluster_diverged"))|
 
       wait_for(fn -> inside(c, diverged) == "true" end, 600)
       wait_for(fn -> inside(a, diverged) == "true" end, 600)
@@ -270,9 +272,9 @@ defmodule Molt.ClusterTest do
 
     step("a peer's own checks refuse a commit that fails them, and it stays as it was", fn ->
       # c has diverged and plays no part here. It is stopped first: otherwise a's new commit is
-      # compared with c's, a new note that the two have diverged wakes a's console conversation
-      # in the middle of the eval below, and the scripted model answers that note instead of
-      # reporting the eval's result.
+      # compared with c's, and a note that the two have diverged is written in the middle of the eval below. (It
+      # goes to the `notices` log, which starts no turn, so it could no longer make the scripted model answer it
+      # instead of reporting the eval's result; c is stopped all the same, to keep this step about a and b.)
       stop(nodes["c"])
       wait_for(fn -> inside(a, "Molt.Cluster.connected()") == ~s|["b"]| end, 150)
 
@@ -432,22 +434,25 @@ defmodule Molt.ClusterTest do
     untagged(console, code)
   end
 
-  # The notes a promoting conversation gets about its peers: the latest outcome for each peer.
+  # The notes a promoting conversation gets about its peers: the latest outcome for each peer. (Evaluated
+  # in the conversation that promoted: its log is the one the notes are written to.)
   defp peer_notes do
-    ~s|Molt.Log.read("console") \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Map.new(&{&1["body"]["peer"], &1["body"]["outcome"]}) \|> Enum.sort()|
+    ~s|Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Map.new(&{&1["body"]["peer"], &1["body"]["outcome"]}) \|> Enum.sort()|
   end
 
   # What those notes said, for a failure message.
   defp peer_texts do
-    ~s|Molt.Log.read("console") \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Enum.map(& &1["body"]["text"])|
+    ~s|Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Enum.map(& &1["body"]["text"])|
   end
 
   # A console command that answers with plain lines rather than a reply from the model.
   defp command(console, line, count) do
     :ok = :gen_tcp.send(console, line <> "\n")
 
-    for _ <- 1..count,
-        do: console |> :gen_tcp.recv(0, 10_000) |> elem(1) |> String.trim_trailing("\n")
+    # A connection shows unseen notices (`[notice] ...`, `[cluster] ...`) after its greeting: they are not the answer.
+    Stream.repeatedly(fn -> console |> :gen_tcp.recv(0, 10_000) |> elem(1) |> String.trim_trailing("\n") end)
+    |> Stream.reject(&String.starts_with?(&1, ["[notice", "[cluster]"]))
+    |> Enum.take(count)
   end
 
   defp connect(root, timeout) do

@@ -14,7 +14,7 @@ defmodule Molt.IdleCompactTest do
 
   # Cache lifetime 600 ms, margin 450 ms: the timer fires 150 ms after the start of the last call.
   defp fast(extra \\ []) do
-    Keyword.merge([fake_usage: true, idle_compact: true, cache_ttl_ms: 600, idle_compact_margin_ms: 450, idle_compact_floor_tokens: 100, compact_keep_tokens: 20, compact_at_tokens: 1_000_000], extra)
+    Keyword.merge([fake_usage: true, idle_compact: true, cache_ttl_ms: 600, idle_compact_margin_ms: 450, idle_compact_floor_tokens: 100, compact_keep_tokens: 20, compact_at: 1_000_000], extra)
   end
 
   defp with_settings(settings, fun), do: Enum.reduce(settings, fun, fn {k, v}, inner -> fn -> T.with_env(k, v, inner) end end).()

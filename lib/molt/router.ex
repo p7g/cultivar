@@ -28,7 +28,9 @@ defmodule Molt.Router do
     result
   end
 
-  @doc "Starts the loop for a log if it is not already running."
+  @doc "Starts the loop for a log if it is not already running. The `notices` log has no loop."
+  def ensure_loop("notices"), do: :ignore
+
   def ensure_loop(log) do
     case DynamicSupervisor.start_child(Molt.LoopSup, {Molt.Loop, log}) do
       {:ok, pid} -> {:ok, pid}

@@ -102,10 +102,12 @@ defmodule Molt.GatewayHarness do
     acc = acc <> data
 
     with [head, rest] <- String.split(acc, "\r\n\r\n", parts: 2),
+         false <- String.starts_with?(head, "GET ") and {head, nil, ""},
          [_, length] <- Regex.run(~r/content-length: (\d+)/i, head),
          true <- byte_size(rest) >= String.to_integer(length) do
       {head, JSON.decode!(rest), rest}
     else
+      {_head, nil, ""} = get -> get
       _ -> read_request(conn, acc)
     end
   end

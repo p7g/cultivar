@@ -27,6 +27,9 @@ defmodule Molt.Log do
   @doc "Returns the ids of all logs."
   def logs, do: GenServer.call(__MODULE__, :logs, 30_000)
 
+  @doc "Undoes `subscribe/1` for the calling process."
+  def unsubscribe(log), do: Registry.unregister(Molt.PubSub, log)
+
   @doc "Subscribes the calling process to a log id, or to `:all`."
   def subscribe(log) do
     # Subscribing twice would deliver every event twice.

@@ -34,6 +34,10 @@ defmodule Molt.Event do
     stamp <> "-" <> random
   end
 
-  @doc "True for event types that give a loop something to respond to."
+  @doc """
+  True for event types that give a loop something to respond to. Nothing in the `notices` log does: those are notes
+  for the owner (see `Molt.Notices`), and a model call for each one is a cost nobody wanted.
+  """
+  def wake?(%{"log" => "notices"}), do: false
   def wake?(%{"type" => type}), do: type in ["message", "event"]
 end

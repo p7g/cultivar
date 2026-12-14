@@ -32,6 +32,9 @@
 #   POST /chat/completions   forwarded to the OpenAI-style upstream with its key added
 #   GET  /budget             what has been used and what is allowed
 #
+# It also answers GET /v1/models/MODEL with the context window and output limit
+# the Anthropic API reports for that model, and nothing else about it.
+#
 # A model request can ask the provider to act for the node: search the web,
 # fetch an address, connect to another server, run code. The sandbox cannot see
 # any of that, so the gateway forwards only requests made of parts it knows
@@ -361,8 +364,39 @@ defmodule Gateway do
 
   defp handle(:POST, "/v1/messages", headers, body), do: call(:anthropic, headers, body)
   defp handle(:POST, "/chat/completions", headers, body), do: call(:openai, headers, body)
+  defp handle(:GET, "/v1/models/" <> model, headers, _body), do: model_info(headers, model)
 
-  defp handle(_method, _path, _headers, _body), do: {404, error("the gateway only serves POST /v1/messages, POST /chat/completions and GET /budget")}
+  defp handle(_method, _path, _headers, _body) do
+    {404, error("the gateway only serves POST /v1/messages, POST /chat/completions, GET /v1/models/MODEL and GET /budget")}
+  end
+
+  # What the Anthropic API says about one model: how much it can read and write.
+  # The node uses it to decide when a conversation has grown too long. Only
+  # those figures are handed on, it costs nothing, and it is not counted as a call.
+  defp model_info(headers, model) do
+    with :ok <- no_credentials(headers),
+         {:ok, key} <- key(:anthropic),
+         true <- model =~ ~r/^[A-Za-z0-9._:-]{1,100}$/ || {400, error("not a model id")},
+         :ok <- allowed_model(model) do
+      url = String.to_charlist(Gateway.Config.upstream(:anthropic) <> "/v1/models/" <> model)
+      request = {url, [{~c"x-api-key", String.to_charlist(key)}, {~c"anthropic-version", ~c"2023-06-01"}]}
+
+      case :httpc.request(:get, request, [timeout: 30_000, connect_timeout: 15_000] ++ tls(url), body_format: :binary) do
+        {:ok, {{_, 200, _}, _headers, response}} ->
+          case JSON.decode(response) do
+            {:ok, %{} = info} -> {200, Map.take(info, ["id", "max_input_tokens", "max_tokens"])}
+            _ -> {502, error("the model API did not answer with a description of the model")}
+          end
+
+        {:ok, {{_, status, _}, _headers, _response}} ->
+          log("#{status} anthropic model info #{model}")
+          {status, error("the model API answered #{status} when asked about #{model}")}
+
+        {:error, reason} ->
+          {502, error("the gateway could not reach the model API: #{inspect(reason, limit: 10)}")}
+      end
+    end
+  end
 
   defp call(provider, headers, body) do
     with :ok <- no_credentials(headers),

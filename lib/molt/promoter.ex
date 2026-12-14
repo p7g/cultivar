@@ -79,7 +79,7 @@ defmodule Molt.Promoter do
 
   # The promotion is done. The peers are offered the commit in the background, under the same lock.
   defp offer(commit, turn, holder) do
-    Molt.Cluster.Sync.offer(commit, (turn && turn.log) || "console", holder)
+    Molt.Cluster.Sync.offer(commit, (turn && turn.log) || Molt.Notices.log(), holder)
   catch
     _, _ -> Molt.Cluster.Sync.release(holder)
   end
@@ -101,25 +101,41 @@ defmodule Molt.Promoter do
   Called when a turn ends in an error. If that happens soon after a promotion
   made from another conversation, that conversation is told, once per failing
   conversation and commit, so whoever made the change can fix or revert it.
+  A `turn_failed` notice (see `Molt.Notices`) is written for the owner as well, whether or not a conversation made the
+  change: a promotion adopted from a peer, or made outside a conversation, has no one to tell otherwise.
   """
   def report_failure(log, reason) do
     with {:ok, text} <- File.read(last_promotion()),
          {:ok, %{"log" => owner, "commit" => commit, "at" => at, "reported" => reported} = promotion} <- JSON.decode(text),
-         true <- is_binary(owner) and owner != log,
+         true <- owner != log,
          minutes = div(System.os_time(:second) - at, 60),
          true <- minutes * 60 < @window_s and log not in reported do
       File.write!(last_promotion(), JSON.encode!(%{promotion | "reported" => [log | reported]}))
 
-      Molt.Router.deliver(%{
-        "log" => owner,
-        "source" => "promoter",
-        "type" => "message",
-        "body" => %{
-          "text" =>
-            "A turn in another conversation (#{log}) failed #{minutes} min after your promotion #{String.slice(commit, 0, 12)} " <>
-              "(#{promotion["summary"]}). The error was: #{reason}\nIf your change caused it, fix it or revert it."
-        }
-      })
+      # The conversation that promoted is told, so that it can fix or revert its change (a model turn, as intended).
+      if is_binary(owner) do
+        Molt.Router.deliver(%{
+          "log" => owner,
+          "source" => "promoter",
+          "type" => "message",
+          "body" => %{
+            "text" =>
+              "A turn in another conversation (#{log}) failed #{minutes} min after your promotion #{String.slice(commit, 0, 12)} " <>
+                "(#{promotion["summary"]}). The error was: #{reason}\nIf your change caused it, fix it or revert it."
+          }
+        })
+      end
+
+      # And the owner gets a note that belongs to no conversation (no model turn). When the promotion was not made
+      # from a turn, this is the only report.
+      by = if is_binary(owner), do: "made from conversation #{owner}", else: "made outside a conversation"
+
+      Molt.Notices.add(
+        "turn_failed",
+        "A turn in conversation #{log} failed #{minutes} min after the promotion #{String.slice(commit, 0, 12)} (#{promotion["summary"]}, #{by}). The error was: #{reason}",
+        %{"log" => log, "commit" => commit},
+        id: "turn-failed-#{commit}-#{log}"
+      )
     end
 
     :ok

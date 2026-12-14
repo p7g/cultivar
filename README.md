@@ -30,14 +30,38 @@ sandbox. In another terminal:
 nc -U data/console.sock
 ```
 
-Type a message. A message sent while a turn is running is seen by the next
-model call. Three commands:
+Every connection starts a **new conversation**. Its log (`data/logs/`) is created when you send
+the first message, and its id says when that was: `YYYYMMDD-HHMMSS-xxxxxxxx`, in UTC (for example
+`20260314-091502-k3fqx7mb`; the last eight characters are random, so two started in the same second
+differ). The log from before this existed, `console`, is just one more conversation you can resume.
+A message sent while a turn is running is seen by the next model call. Commands:
 
 | Line | Effect |
 | --- | --- |
-| `/later <text>` | queue `<text>` as a follow-up: it is held until the current turn has completely finished, then delivered as an ordinary message (all follow-ups at once, oldest first). If nothing is running it is delivered at once. |
+| `/continue` | attach to the conversation most recently active (a promotion's `code_changed` note does not count as activity), and show the end of it: a header with its message count and last activity, then its last 8 events, each line starting `\| ` |
+| `/resume NAME` | attach to the conversation `NAME`: its id, or the start of one if only one matches |
+| `/logs` | list the console conversations, newest first: id, last active (UTC), number of messages, the start of the first message |
+| `/new` | detach and start afresh (the log is created at the next message) |
+| `/notices` | list the 20 most recent notices (below), and count them as seen |
+| `/context` | the model, its context window and where that figure came from, the compaction threshold in tokens, and the size the last model call of this conversation reported |
+| `/nodes` | this node, its peers and their commits |
+
+| Line | Effect |
+| --- | --- |
+| `/later <text>` | (on the attached conversation) queue `<text>` as a follow-up: it is held until the current turn has completely finished, then delivered as an ordinary message (all follow-ups at once, oldest first). If nothing is running it is delivered at once. |
 | `/compact [focus]` | compact the context now: the older part of the conversation is replaced, in what the model sees, by a summary it writes (optionally with your `focus` text added to the instruction). Done at the next safe point (between steps of a turn, or at once when idle). The log keeps everything. If there is nothing worth cutting it says `[compaction skipped]` |
 | `/cancel` | stop the current turn, and discard the follow-ups queued before it |
+
+`/later`, `/compact` and `/cancel` act on the conversation the connection is attached to, and say so if there is
+none yet. Two connections may be attached to the same conversation: both see everything it says, and each sees
+the other's messages as `[console, another connection] text`. All of them have the source `console`, so they are
+trusted as before. Any other line, including an unknown `/command`, is a message.
+
+**Notices.** Notes for you that belong to no conversation go to the log `notices`: a cluster that has diverged,
+a peer that caught up, a turn that failed shortly after a promotion. Nothing in that log starts a model turn.
+A connection shows the notices not yet shown (the newest 20) as `[notice] ...` when it opens, and new ones as
+they arrive. What has been shown is itself in the log (`notices_shown` events), so it survives restarts.
+Notes about the peers taking a promotion (`peer_promotion`) still go to the conversation that promoted.
 
 Events in a conversation log: `message` and `event` (wake the loop), `queued`
 (a follow-up waiting for the turn to end; never shown to the model),
@@ -126,7 +150,9 @@ For the node (passed into the sandbox):
 | `MOLT_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
 | `MOLT_DATA` | `<checkout>/data` | data directory |
 | `MOLT_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
-| `MOLT_COMPACT_AT_TOKENS` | `100000` | compact before a model call when the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`) is above this. Set it for the model's window |
+| `MOLT_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A number of tokens is the threshold, except that it is never above 90% of a window that is known (so with the default and no window known it is 300000; a "prompt is too long" error compacts with a reduced request, and one that states the maximum teaches the window). A share is taken of the window, and only a share with an unknown window falls back to 100000 tokens, logged once per model. `/context` shows the figures. Replaces `MOLT_COMPACT_AT_TOKENS`, which is no longer read |
+| `MOLT_WINDOW_RETRY_MS` | `300000` | how long after a failed question to the gateway about the window (no connection, a timeout, a 503 ...) it may be asked again; never on every call. An answer (a figure, a 404, a null) is asked for once |
+| `MOLT_CONTEXT_WINDOW` | unset | the model's context window in tokens. Overrides what the provider says. Without it the node asks the gateway (`GET /v1/models/MODEL`, once per model once it has answered, `anthropic` backend only), remembers the answer in `data/context_windows.json`, and otherwise learns it from a "prompt is too long: N tokens > M maximum" error |
 | `MOLT_COMPACT_KEEP_TOKENS` | `20000` | how much of the newest conversation stays verbatim when compacting (estimated at 4 characters per token) |
 | `MOLT_CACHE_TTL` | `5m` | how long the Anthropic prompt cache keeps what it stores: `5m` or `1h`. With `1h` every cache breakpoint asks for `ttl: 1h` (cache writes cost more) |
 | `MOLT_IDLE_COMPACT` | `on` with `MOLT_CACHE_TTL=1h` (not for the `openai` backend), else `off` | `on` or `off`: a loop that has gone quiet compacts a little before the cache would expire, so the summary call still reads the old prefix at the cached price |

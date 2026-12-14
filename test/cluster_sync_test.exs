@@ -59,7 +59,9 @@ defmodule Molt.ClusterSyncRig do
   def rpc(n, m, f, a \\ [], timeout \\ 600_000), do: :erpc.call(n.node, m, f, a, timeout)
   def commit(n), do: rpc(n, Molt.Cluster, :commit)
   def console(n), do: rpc(n, Molt.Log, :read, ["console"])
-  def notes(n), do: for(%{"type" => "peer_promotion", "body" => b} <- console(n), do: b)
+  # Notes for the owner that belong to no conversation (a promotion made outside a turn, catch-up, divergence).
+  def notices(n), do: rpc(n, Molt.Log, :read, ["notices"])
+  def notes(n), do: for(%{"type" => "peer_promotion", "body" => b} <- notices(n), do: b)
   def wait_connected(n, name), do: Peers.wait(fn -> name in rpc(n, Molt.Cluster, :connected) end, 30_000)
 
   def commit_file(repo, path, text, message) do
@@ -141,10 +143,10 @@ defmodule Molt.ClusterSyncRealTest do
     assert git(repos.b, ["rev-parse", "last-good"]) == tip
     assert Enum.any?(console(b), &(&1["type"] == "code_changed" and &1["body"]["summary"] == "add a probe"))
 
-    # a hears how each peer got on: one note each, in the log of the promotion (outside a turn, "console")
+    # a hears how each peer got on: one note each, in the log of the promotion (outside a turn, the `notices` log, which starts no turn)
     by_peer = Map.new(notes(a), &{&1["peer"], &1["outcome"]})
     assert by_peer == %{names.b => "took", "ghost@127.0.0.1" => "not_connected"}
-    assert Enum.all?(Enum.filter(console(a), &(&1["type"] == "peer_promotion")), &(&1["source"] == "promoter"))
+    assert Enum.all?(Enum.filter(notices(a), &(&1["type"] == "peer_promotion")), &(&1["source"] == "promoter"))
 
     # the lock is free again
     assert {:ok, holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000])
@@ -177,7 +179,7 @@ defmodule Molt.ClusterSyncTest do
     assert commit(a) == tip
 
     assert {:error, {:tests_failed, _}} = rpc(a, Molt.Cluster.Sync, :push, [names.b])
-    rpc(a, Molt.Cluster.Sync, :offer, [tip, "console", nil])
+    rpc(a, Molt.Cluster.Sync, :offer, [tip, "notices", nil])
     Peers.wait(fn -> Enum.any?(notes(a), &(&1["peer"] == names.b)) end, 300_000)
     note = Enum.find(notes(a), &(&1["peer"] == names.b))
     assert note["outcome"] == "refused"
@@ -196,7 +198,7 @@ defmodule Molt.ClusterSyncTest do
     pause(a)
     tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "break")
 
-    # a promotion's offer writes its note in the promoting log (not the console): that also counts
+    # a promotion's offer writes its note in the promoting log (not the notices log): that also counts
     rpc(a, Molt.Cluster.Sync, :offer, [tip, "some-conversation", nil])
     Peers.wait(fn -> Enum.any?(rpc(a, Molt.Log, :read, ["some-conversation"]), &(&1["body"]["peer"] == names.b)) end, 60_000)
     assert calls(b, receive_mfa) == 1
@@ -295,7 +297,7 @@ defmodule Molt.ClusterSyncTest do
     :ok = rpc(a, :sys, :suspend, [Molt.Cluster])
     tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "probe")
     assert rpc(a, Molt.Cluster.Sync, :push, [names.b]) == {:error, :older_code}
-    rpc(a, Molt.Cluster.Sync, :offer, [tip, "console", nil])
+    rpc(a, Molt.Cluster.Sync, :offer, [tip, "notices", nil])
     Peers.wait(fn -> Enum.any?(notes(a), &(&1["peer"] == names.b)) end, 60_000)
     assert Enum.find(notes(a), &(&1["peer"] == names.b))["outcome"] == "older_code"
     assert commit(b) != tip
@@ -320,7 +322,7 @@ defmodule Molt.ClusterSyncTest do
         commit_file(b, "lib/molt/probe_b.ex", "defmodule Molt.ProbeB do\nend\n", "b goes its way")
       end)
 
-    diverged = fn n -> for %{"type" => "event", "body" => %{"kind" => "cluster_diverged"}} = e <- console(n), do: e end
+    diverged = fn n -> for %{"type" => "event", "body" => %{"kind" => "cluster_diverged"}} = e <- notices(n), do: e end
     Peers.wait(fn -> diverged.(a) != [] and diverged.(b) != [] end, 60_000)
     # another comparison changes nothing and writes nothing new
     rpc(a, Molt.Cluster.Sync, :catch_up, [Atom.to_string(b.node)])

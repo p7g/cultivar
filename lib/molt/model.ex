@@ -26,7 +26,17 @@ defmodule Molt.Model do
 
   @doc "Asks the configured backend for the next reply, within the hourly budget."
   def complete(view) do
-    with :ok <- Molt.Budget.spend(), do: backend().complete(view)
+    with :ok <- Molt.Budget.spend() do
+      case backend().complete(view) do
+        {:error, reason} = error ->
+          # A "prompt too long" error that states the maximum tells us the window (see `Molt.Window`).
+          Molt.Window.learn(reason)
+          error
+
+        ok ->
+          ok
+      end
+    end
   end
 
   @doc """
