@@ -244,6 +244,30 @@ defmodule Molt.ClusterTest do
       assert inside(a, ~s|Molt.Cluster.ask("c", "job-2", "eval: 1 + 1", 60)|) ==
                ~s|{:ok, "done: => 2"}|
     end)
+
+    step("a peer's own checks refuse a commit that fails them, and it stays as it was", fn ->
+      # A commit that never went through a's promoter: it adds a test that fails.
+      before = inside(b, "Molt.Cluster.commit()")
+
+      broken =
+        "defmodule Molt.BrokenOnPurposeTest do\n  use ExUnit.Case\n  test \"fails\", do: assert(1 == 2)\nend\n"
+
+      offer =
+        ~s|root = Molt.Config.get(:root); File.write!(Path.join(root, "test/broken_on_purpose_test.exs"), #{inspect(broken)}); {:ok, _} = Molt.Sh.git(root, ["add", "-A"]); {:ok, _} = Molt.Sh.git(root, ["commit", "-q", "-m", "fails its tests"]); Molt.Cluster.Sync.push("b")|
+
+      refusal = inside(a, offer)
+      assert refusal =~ "{:error, {:tests_failed,"
+      assert refusal =~ "BrokenOnPurposeTest"
+      assert inside(b, "Molt.Cluster.commit()") == before
+      refute inside(a, "Molt.Cluster.commit()") == before
+
+      assert inside(
+               b,
+               ~s|File.exists?(Path.join(Molt.Config.get(:root), "test/broken_on_purpose_test.exs"))|
+             ) == "false"
+
+      assert inside(b, "Molt.OnlyAB.hi()") == ":made_on_a"
+    end)
   end
 
   test "the link refuses settings that would open it wider than a peer list" do
@@ -304,47 +328,46 @@ defmodule Molt.ClusterTest do
   end
 
   # Evaluates one line of code inside the node and returns the inspected value.
-  # The node inspects the value itself, onto one line, and tags it, so that a
-  # long value is not broken across lines and a reply the node makes on its own
-  # account (to a note about its peers, say) is never taken for this answer.
+  # The node inspects the value itself and hands back one string that starts
+  # with a tag. A string is never broken across lines, however long, and the
+  # tag means a reply the node makes on its own account (to a note about its
+  # peers, say) is never taken for this answer.
   defp inside(console, code) do
-    tag = ":r#{System.unique_integer([:positive])}"
+    tag = ":r#{System.unique_integer([:positive])}:"
 
-    :ok =
-      :gen_tcp.send(
-        console,
-        "eval: {#{tag}, inspect((#{code}), limit: :infinity, printable_limit: :infinity, width: :infinity)}\n"
-      )
+    wrapped =
+      ~s|"#{tag}" <> String.slice(inspect((#{code}), limit: :infinity, printable_limit: :infinity, width: :infinity), 0, 6000)|
 
-    tagged(console, "molt> done: => {#{tag}, ")
+    :ok = :gen_tcp.send(console, "eval: " <> wrapped <> "\n")
+    tagged(console, ~s|molt> done: => "#{tag}|, tag, code)
   end
 
-  defp tagged(console, prefix) do
-    case :gen_tcp.recv(console, 0, 600_000) do
+  defp tagged(console, prefix, tag, code) do
+    case :gen_tcp.recv(console, 0, 400_000) do
+      {:error, reason} ->
+        flunk("no answer (#{inspect(reason)}) from the node to: #{code}")
+
       {:ok, line} ->
         line = String.trim_trailing(line, "\n")
 
         cond do
           String.starts_with?(line, prefix) ->
-            # What is left is the inspected value as a string literal, and the closing brace.
+            # After the arrow is one string literal: the tag, then the inspected value.
             {value, _} =
-              line
-              |> String.replace_prefix(prefix, "")
-              |> String.replace_suffix("}", "")
-              |> Code.eval_string()
+              line |> String.replace_prefix("molt> done: => ", "") |> Code.eval_string()
 
-            value
+            String.replace_prefix(value, tag, "")
 
           # The eval failed, so there is no tagged value: hand back what it said.
           String.starts_with?(line, "molt> done: ") and
-              not String.starts_with?(line, "molt> done: => {:r") ->
+              not String.starts_with?(line, ~s|molt> done: => ":r|) ->
             line
 
           String.starts_with?(line, "[error]") ->
             line
 
           true ->
-            tagged(console, prefix)
+            tagged(console, prefix, tag, code)
         end
     end
   end
@@ -353,15 +376,16 @@ defmodule Molt.ClusterTest do
   # written by the new code. So it is read untagged.
   defp untagged(console, code) do
     :ok = :gen_tcp.send(console, "eval: " <> code <> "\n")
-    done(console)
+    done(console, code)
   end
 
-  defp done(console) do
-    case :gen_tcp.recv(console, 0, 600_000) do
+  defp done(console, code) do
+    case :gen_tcp.recv(console, 0, 400_000) do
+      {:error, reason} -> flunk("no answer (#{inspect(reason)}) from the node to: #{code}")
       {:ok, "molt> done: => " <> value} -> String.trim_trailing(value, "\n")
       {:ok, "molt> done: " <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, "[error]" <> _ = line} -> String.trim_trailing(line, "\n")
-      {:ok, _other} -> done(console)
+      {:ok, _other} -> done(console, code)
     end
   end
 
