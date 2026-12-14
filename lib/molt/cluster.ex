@@ -138,8 +138,8 @@ defmodule Molt.Cluster do
   Like `tell/3`, then waits (at most `timeout_s` seconds) until that loop has finished the turn the message started,
   and returns `{:ok, text}`, the text of the final reply. Errors: `{:error, :timeout}`, `{:error, :unreachable}`,
   `{:error, :older_code}`, `{:error, {:turn_error, reason}}` (the turn ended in an error), `{:error, :cancelled}`, and
-  `{:error, {:reply_untrusted, why}}`: if the answering log is tainted (it has read untrusted content) its reply is not
-  handed to the asking eval, whose results are trusted. The wait happens on the other node, in a function it has.
+  `{:error, {:reply_untrusted, why}}`: if the answering log is tainted (it has read untrusted content) neither its reply
+  nor the reason its turn failed is handed to the asking eval, whose results are trusted. The wait happens on the other node, in a function it has.
   """
   def ask(node_name, log, text, timeout_s) when is_binary(log) and is_binary(text) and is_number(timeout_s) do
     ms = round(timeout_s * 1000)
@@ -189,17 +189,19 @@ defmodule Molt.Cluster do
       deadline = System.monotonic_time(:millisecond) + timeout_ms
       sent = event["id"]
 
-      case await_turn(log, sent, deadline) do
-        {:ok, text} ->
-          if Molt.Trust.tainted?(Molt.Log.read(log)),
-            do: {:error, {:reply_untrusted, "the log #{log} on #{self_name()} has read untrusted content, so its reply is not returned to an eval; read it there with Molt.Log.read/1"}},
-            else: {:ok, text}
+      # Nothing a tainted log wrote (its reply, or the reason its turn failed) is handed back: it would reach the
+      # asking eval as a trusted result. The refusal says why and nothing more.
+      outcome = await_turn(log, sent, deadline)
 
-        other ->
-          other
-      end
+      if carries_text?(outcome) and Molt.Trust.tainted?(Molt.Log.read(log)),
+        do: {:error, {:reply_untrusted, "the log #{log} on #{self_name()} has read untrusted content, so nothing it wrote is returned to an eval"}},
+        else: outcome
     end
   end
+
+  defp carries_text?({:ok, _}), do: true
+  defp carries_text?({:error, {:turn_error, _}}), do: true
+  defp carries_text?(_), do: false
 
   # The turn that answers a message is the first to end having seen it (as in `Molt.Console.say/2`).
   defp await_turn(log, sent, deadline) do

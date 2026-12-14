@@ -336,7 +336,9 @@ defmodule Molt.ClusterSyncTest do
   test "one promotion at a time across the cluster" do
     %{nodes: %{a: a, b: b}, repos: _repos, names: names} = start_pair(fn _, _ -> :ok end, cluster_lock_ms: 200)
     wait_connected(a, names.b)
-    {:ok, holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000])
+    # The lock lasts as long as its owner, so it is given one that outlives the call that takes it.
+    owner = rpc(a, :erlang, :spawn, [:timer, :sleep, [:infinity]])
+    {:ok, holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000, owner])
     assert rpc(b, Molt.Cluster.Sync, :lock, [100]) == {:error, :lock_timeout}
 
     {:ok, w} = rpc(b, Molt.Promoter, :checkout)
@@ -346,5 +348,36 @@ defmodule Molt.ClusterSyncTest do
     rpc(a, Molt.Cluster.Sync, :release, [holder])
     assert {:ok, holder2} = rpc(b, Molt.Cluster.Sync, :lock, [5_000])
     rpc(b, Molt.Cluster.Sync, :release, [holder2])
+  end
+
+  test "the lock is freed when its owner ends, and follows a transfer" do
+    %{nodes: %{a: a, b: b}, repos: _repos, names: names} = start_pair(fn _, _ -> :ok end, cluster_lock_ms: 200)
+    wait_connected(a, names.b)
+    sleeper = fn -> rpc(a, :erlang, :spawn, [:timer, :sleep, [:infinity]]) end
+
+    # An owner that ends (an eval cancelled while it held the lock) frees it at once, not when the lease runs out.
+    owner = sleeper.()
+    {:ok, _holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000, owner])
+    assert rpc(b, Molt.Cluster.Sync, :lock, [100]) == {:error, :lock_timeout}
+    rpc(a, Process, :exit, [owner, :kill])
+    assert {:ok, h} = rpc(b, Molt.Cluster.Sync, :lock, [5_000])
+    rpc(b, Molt.Cluster.Sync, :release, [h])
+
+    # After a transfer only the new owner counts.
+    first = sleeper.()
+    second = sleeper.()
+    {:ok, holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000, first])
+    assert rpc(a, Molt.Cluster.Sync, :transfer, [holder, second]) == :ok
+    rpc(a, Process, :exit, [first, :kill])
+    assert rpc(b, Molt.Cluster.Sync, :lock, [300]) == {:error, :lock_timeout}
+    rpc(a, Process, :exit, [second, :kill])
+    assert {:ok, h} = rpc(b, Molt.Cluster.Sync, :lock, [5_000])
+    rpc(b, Molt.Cluster.Sync, :release, [h])
+
+    # A lock that is gone cannot be handed on.
+    owner = sleeper.()
+    {:ok, holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000, owner])
+    rpc(a, Molt.Cluster.Sync, :release, [holder])
+    assert rpc(a, Molt.Cluster.Sync, :transfer, [holder, sleeper.()]) == {:error, :lock_lost}
   end
 end
