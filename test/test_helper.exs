@@ -10,7 +10,11 @@ Application.put_env(:molt, :console_socket, nil)
 # inherited too, so no test may assume a particular configured model id.
 Application.put_env(:molt, :api_socket, nil)
 Application.put_env(:molt, :root, File.cwd!())
+# A failed model call is tried again after attempt² times this many ms (2000 by default), so no test waits for seconds.
+Application.put_env(:molt, :retry_base_ms, 5)
 {:ok, _} = Application.ensure_all_started(:molt)
+
+Code.require_file("gateway_harness.exs", __DIR__)
 
 defmodule T do
   @moduledoc "Helpers shared by the tests."
@@ -36,6 +40,25 @@ defmodule T do
       System.monotonic_time(:millisecond) > deadline -> ExUnit.Assertions.flunk("timed out; log was:\n" <> inspect(summary(events), pretty: true))
       true -> (Process.sleep(20); poll(log, fun, deadline))
     end
+  end
+
+  # Holding a turn open without a fixed sleep: send `hold: <key>` to the fake model, wait until it is holding, and
+  # release it when the test is done looking. See `Molt.Model.Fake`.
+  def hold_key, do: "hold-" <> Integer.to_string(System.unique_integer([:positive]))
+  def release(key), do: Molt.Model.Fake.release(key)
+
+  def await_held(key, timeout \\ 5_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    until = fn until ->
+      cond do
+        Molt.Model.Fake.holding?(key) -> :ok
+        System.monotonic_time(:millisecond) > deadline -> ExUnit.Assertions.flunk("nothing started holding " <> key)
+        true -> (Process.sleep(5); until.(until))
+      end
+    end
+
+    until.(until)
   end
 
   def summary(events), do: Enum.map(events, &{&1["source"], &1["type"], &1["body"]["text"] || &1["body"]["reason"]})

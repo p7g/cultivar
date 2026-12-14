@@ -25,6 +25,10 @@ defmodule Molt.Promoter do
   # Paths only the owner changes, by hand. See kernel/INVARIANTS.md.
   @kernel ["kernel/", "mix.exs", "mix.lock", "deps/"]
 
+  # What a promotion runs of the unit suite. Tests tagged `:kernel` (the kernel gateway's own, which a promotion
+  # cannot change) are left out; the owner's plain `mix test` runs them.
+  @unit_tests ["test", "--exclude", "kernel"]
+
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc "Creates a worktree on a new branch from HEAD. Returns `{:ok, %{path: _, branch: _, base: _}}`."
@@ -41,7 +45,7 @@ defmodule Molt.Promoter do
 
   @doc "Runs the test suite of the worktree at `path` in a fresh VM. Returns `{:ok, output}` or `{:error, output}`."
   def test(path) do
-    case mix(Path.expand(path), ["test"]) do
+    case mix(Path.expand(path), @unit_tests) do
       {output, 0} -> {:ok, output}
       {:timeout, _} -> {:error, "the tests timed out"}
       {output, _} -> {:error, output}
@@ -124,20 +128,22 @@ defmodule Molt.Promoter do
   defp run(path, summary, turn) do
     root = Molt.Config.get(:root)
 
-    with :ok <- commit(path, summary),
+    Process.put(:promote_timings, [])
+    started = System.monotonic_time(:millisecond)
+
+    with :ok <- phase(:commit, fn -> commit(path, summary) end),
          {:ok, head} <- Molt.Sh.git(root, ["rev-parse", "HEAD"]),
          {:ok, tip} <- Molt.Sh.git(path, ["rev-parse", "HEAD"]),
          :ok <- changed(head, tip),
          :ok <- based_on(root, head, tip),
          :ok <- kernel_untouched(root, head, tip),
-         :ok <- passes(path, :smoke_test_failed, ["run", "--no-start", Path.join(root, "kernel/smoke_test.exs")]),
-         :ok <- passes(path, :tests_failed, ["test"]),
-         {:ok, canary} <- canary(path, turn, tip),
+         :ok <- phase(:smoke, fn -> passes(path, :smoke_test_failed, ["run", "--no-start", Path.join(root, "kernel/smoke_test.exs")]) end),
+         :ok <- phase(:tests, fn -> passes(path, :tests_failed, @unit_tests) end),
+         {:ok, canary} <- phase(:canary, fn -> canary(path, turn, tip) end),
          # Everything above ran in fresh VMs. Only now does the live node change.
-         :ok <- fast_forward(root, tip),
-         :ok <- load(root, head) do
+         :ok <- phase(:load, fn -> with(:ok <- fast_forward(root, tip), do: load(root, head)) end) do
       Molt.Sh.git(root, ["tag", "-f", "last-good", tip])
-      File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => turn && turn.log, "at" => System.os_time(:second), "reported" => []}))
+      File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => turn && turn.log, "at" => System.os_time(:second), "reported" => [], "timings_ms" => timings(started)}))
       # The note goes to every log first, so that nothing can slip in between
       # the canary's reply and the end of this promotion.
       announce(tip, summary, changed_files(root, head, tip))
@@ -146,6 +152,16 @@ defmodule Molt.Promoter do
       if turn, do: {:exec, tip}, else: {:ok, tip}
     end
   end
+
+  # Times one phase of a promotion, in milliseconds, into the process dictionary (the promoter is one process, and runs one at a time).
+  defp phase(name, fun) do
+    {us, result} = :timer.tc(fun)
+    Process.put(:promote_timings, [{Atom.to_string(name), div(us, 1000)} | Process.get(:promote_timings, [])])
+    result
+  end
+
+  # The phases of the promotion that has just succeeded, with the total. Kept in last_promotion.json as "timings_ms".
+  defp timings(started), do: Map.new([{"total", System.monotonic_time(:millisecond) - started} | Process.get(:promote_timings, [])])
 
   # Outside a turn there is no conversation to carry on, so there is nothing for a canary to do.
   defp canary(_path, nil, _tip), do: {:ok, nil}

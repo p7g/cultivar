@@ -165,8 +165,8 @@ defmodule Molt.Model.OpenAI do
   defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
 
   # A 429 (rate limited) and the transient 5xx answers are tried again, up to four
-  # attempts, with pauses of 2s, 8s and 18s, so a test that lives through a retry takes at
-  # least 2s. Every other status is returned at once.
+  # attempts, with pauses of 2s, 8s and 18s (`Molt.Model.retry_pause/1`; tests shorten them with the
+  # `:retry_base_ms` setting). Every other status is returned at once.
   defp post(path, body, attempt \\ 1) do
     case request(path, JSON.encode!(body)) do
       {:ok, {{_, 200, _}, _headers, response}} ->
@@ -176,7 +176,7 @@ defmodule Molt.Model.OpenAI do
         end
 
       {:ok, {{_, status, _}, _headers, _response}} when status in [429, 500, 502, 503] and attempt < 4 ->
-        Process.sleep(attempt * attempt * 2_000)
+        Process.sleep(Molt.Model.retry_pause(attempt))
         post(path, body, attempt + 1)
 
       {:ok, {{_, status, _}, _headers, response}} ->

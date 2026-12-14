@@ -37,6 +37,10 @@ defmodule Molt.Config do
     end
   end
 
+  # The unit of the pause before a model call is tried again (see `Molt.Model.retry_pause/1`): the pause is attempt² times this.
+  # Tests set it to a few milliseconds so that none of them waits for seconds.
+  defp default(:retry_base_ms), do: int("MOLT_RETRY_BASE_MS", 2_000)
+
   defp default(:eval_timeout_ms), do: int("MOLT_EVAL_TIMEOUT_MS", 300_000)
   defp default(:eval_max_heap_mb), do: int("MOLT_EVAL_MAX_HEAP_MB", 512)
   defp default(:subprocess_timeout_ms), do: int("MOLT_SUBPROCESS_TIMEOUT_MS", 600_000)

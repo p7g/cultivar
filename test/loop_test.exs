@@ -59,10 +59,12 @@ defmodule Molt.LoopTest do
 
     test "answers a message that arrives while it is busy" do
       log = T.log()
-      T.message(log, "sleep: 300")
-      Process.sleep(50)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       T.message(log, "second")
-      assert T.await(log, &(T.texts(&1) == ["slept", "echo: second"]))
+      T.release(key)
+      assert T.await(log, &(T.texts(&1) == ["held", "echo: second"]))
     end
 
     test "a model error ends the turn, and the next message still works" do
@@ -75,8 +77,9 @@ defmodule Molt.LoopTest do
 
     test "cancel stops a turn that is waiting on the model" do
       log = T.log()
-      T.message(log, "sleep: 60000")
-      Process.sleep(100)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
       assert T.await(log, &("cancelled" in T.types(&1)))
       T.message(log, "still there?")
@@ -97,10 +100,14 @@ defmodule Molt.LoopTest do
 
     test "a turn that dies is picked up again from the log" do
       log = T.log()
-      T.message(log, "sleep: 400")
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       [{loop, _}] = T.await(log, fn _ -> Registry.lookup(Molt.Loops, log) |> Enum.filter(fn {pid, _} -> :sys.get_state(pid).task end) end) |> List.wrap()
       Process.exit(:sys.get_state(loop).task.pid, :kill)
-      assert T.await(log, &(T.texts(&1) == ["slept"]))
+      # The turn that is started again finds the key released and answers at once.
+      T.release(key)
+      assert T.await(log, &(T.texts(&1) == ["held"]))
     end
 
     test "gives up on a turn that keeps dying" do
@@ -188,7 +195,7 @@ defmodule Molt.LoopTest do
 
       T.message(log, "eval: " <> hand_over)
       events = T.await(log, &(T.texts(&1) == ["reply from the canary"] && &1))
-      Process.sleep(200)
+      Process.sleep(100)
       assert T.types(Molt.Log.read(log)) == ["message", "assistant", "eval_result", "assistant"]
       assert [%{"body" => %{"text" => "promoted"}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
 
@@ -212,7 +219,7 @@ defmodule Molt.LoopTest do
 
       Molt.Router.ensure_loop(log)
       T.await(log, &(T.texts(&1) == ["after"]))
-      Process.sleep(200)
+      Process.sleep(100)
       refute File.exists?(marker)
     end
   end

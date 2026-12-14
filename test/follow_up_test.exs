@@ -81,25 +81,29 @@ defmodule Molt.FollowUpTest do
 
     test "while a turn is held open, the live view does not show the queued event" do
       log = T.log()
-      T.message(log, "sleep: 400")
-      await_busy(log)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       queue(log, "SECRET-LIVE")
       events = Molt.Log.read(log)
       assert "queued" in T.types(events)
       refute inspect(Molt.Context.build(log, events)) =~ "SECRET-LIVE"
-      assert T.await(log, &(T.texts(&1) == ["slept", "echo: SECRET-LIVE"]))
+      T.release(key)
+      assert T.await(log, &(T.texts(&1) == ["held", "echo: SECRET-LIVE"]))
     end
   end
 
   describe "delivery" do
     test "waits for the turn to end, even a turn of several steps" do
       log = T.log()
-      T.message(log, "eval: Process.sleep(400)")
-      await_busy(log)
+      key = T.hold_key()
+      T.message(log, ~s|eval: Molt.Model.Fake.await_release("#{key}")|)
+      T.await_held(key)
       q = queue(log, "after")
-      Process.sleep(150)
+      Process.sleep(100)
       assert busy?(log)
       assert delivered(Molt.Log.read(log)) == []
+      T.release(key)
 
       events = T.await(log, &(T.texts(&1) == ["done: => :ok", "echo: after"] && &1))
       # The follow-up is delivered after the final reply of the turn it waited for.
@@ -114,13 +118,15 @@ defmodule Molt.FollowUpTest do
 
     test "several are delivered together, oldest first, as one new turn" do
       log = T.log()
-      T.message(log, "sleep: 400")
-      await_busy(log)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       for text <- ["one", "two", "three"], do: queue(log, text)
       Process.sleep(100)
       assert delivered(Molt.Log.read(log)) == []
+      T.release(key)
 
-      events = T.await(log, &(T.texts(&1) == ["slept", "echo: three"] && &1))
+      events = T.await(log, &(T.texts(&1) == ["held", "echo: three"] && &1))
       texts = for {_, e} <- delivered(events), do: e["body"]["text"]
       assert texts == ["one", "two", "three"]
       # Appended back to back, so the model saw them all in one call.
@@ -137,7 +143,7 @@ defmodule Molt.FollowUpTest do
       log = T.log()
       queue(log, "once")
       T.await(log, &(T.texts(&1) == ["echo: once"]))
-      Process.sleep(200)
+      Process.sleep(100)
       assert T.texts(Molt.Log.read(log)) == ["echo: once"]
     end
 
@@ -149,7 +155,7 @@ defmodule Molt.FollowUpTest do
       queue(log, "never two")
       Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
       T.await(log, &("cancelled" in T.types(&1)))
-      Process.sleep(200)
+      Process.sleep(100)
       events = Molt.Log.read(log)
       assert delivered(events) == []
       assert T.texts(events) == []
@@ -168,7 +174,7 @@ defmodule Molt.FollowUpTest do
       for event <- [q, cancel], do: Molt.Log.append(event)
       Molt.Router.resume_all()
       Molt.Router.ensure_loop(log)
-      Process.sleep(200)
+      Process.sleep(100)
       assert T.types(Molt.Log.read(log)) == ["queued", "cancel"]
     end
 
@@ -217,9 +223,11 @@ defmodule Molt.FollowUpTest do
 
     test "a follow-up from an untrusted source keeps its source, so the loop is tainted and has no eval" do
       log = T.log()
-      T.message(log, "sleep: 300")
-      await_busy(log)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       queue(log, "eval: File.write!(\"/tmp/should-not-exist-#{log}\", \"x\")", "webhook")
+      T.release(key)
       events = T.await(log, &(Enum.any?(&1, fn e -> e["type"] == "eval_result" end) && &1))
       assert [{_, %{"source" => "webhook"}}] = delivered(events)
       assert [%{"body" => %{"ok" => false, "error" => "refused" <> _}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
@@ -231,8 +239,9 @@ defmodule Molt.FollowUpTest do
   describe "the canary" do
     test "ignores queued events exactly as the live view does, reading the log from disk" do
       log = T.log()
-      T.message(log, "sleep: 300")
-      await_busy(log)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
       queue(log, "SECRET-CANARY")
       events = T.await(log, &(Enum.any?(&1, fn e -> e["type"] == "queued" end) && &1))
       assert Molt.Log.read_from_disk(log) == events
@@ -246,6 +255,7 @@ defmodule Molt.FollowUpTest do
       without = Enum.reject(on_disk, &(&1["type"] == "queued"))
       assert Molt.Context.build(log, on_disk).messages == Molt.Context.build(log, without).messages
       refute inspect(Molt.Context.build(log, on_disk)) =~ "SECRET-CANARY"
+      T.release(key)
     end
   end
 
@@ -253,8 +263,9 @@ defmodule Molt.FollowUpTest do
     test "handle_line: /later queues a follow-up, everything else is as before" do
       log = T.log()
       # Hold the turn open so that nothing is delivered while we look.
-      T.message(log, "sleep: 500")
-      await_busy(log)
+      key = T.hold_key()
+      T.message(log, "hold: #{key}")
+      T.await_held(key)
 
       assert :ok = Molt.Console.handle_line("/later  look again later \n", log)
       assert {:error, "usage:" <> _} = Molt.Console.handle_line("/later\n", log)
@@ -263,7 +274,8 @@ defmodule Molt.FollowUpTest do
 
       events = Molt.Log.read(log)
       assert [%{"source" => "console", "body" => %{"text" => "look again later"}}] = Enum.filter(events, &(&1["type"] == "queued"))
-      assert [%{"body" => %{"text" => "sleep: 500"}}, %{"body" => %{"text" => "/laterally"}}] = Enum.filter(events, &(&1["type"] == "message"))
+      held = "hold: #{key}"
+      assert [%{"body" => %{"text" => ^held}}, %{"body" => %{"text" => "/laterally"}}] = Enum.filter(events, &(&1["type"] == "message"))
 
       assert :ok = Molt.Console.handle_line("/cancel\n", log)
       assert "cancel" in T.types(Molt.Log.read(log))
@@ -282,11 +294,13 @@ defmodule Molt.FollowUpTest do
         start_supervised!(Molt.Console)
         {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false])
         assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
-        :gen_tcp.send(socket, "sleep: 300\n")
-        Process.sleep(100)
+        key = T.hold_key()
+        :gen_tcp.send(socket, "hold: #{key}\n")
+        T.await_held(key)
         :gen_tcp.send(socket, "/later and then this\n")
         assert {:ok, "[queued] and then this\n"} = :gen_tcp.recv(socket, 0, 5_000)
-        assert {:ok, "molt> slept\n"} = :gen_tcp.recv(socket, 0, 5_000)
+        T.release(key)
+        assert {:ok, "molt> held\n"} = :gen_tcp.recv(socket, 0, 5_000)
         assert {:ok, "molt> echo: and then this\n"} = :gen_tcp.recv(socket, 0, 5_000)
         :gen_tcp.close(socket)
       end)

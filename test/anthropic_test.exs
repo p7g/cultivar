@@ -287,6 +287,21 @@ defmodule Molt.Model.AnthropicTest do
       refute_receive {:request, _}, 200
     end
 
+    test "an overloaded or failing API (500, 502, 503, 529) is retried, and the fourth failure is returned" do
+      err = %{"type" => "error", "error" => %{"message" => "overloaded"}}
+      ok = %{"content" => [%{"type" => "text", "text" => "back"}]}
+      view = %{system: "p", messages: [%{role: "user", text: "q"}]}
+
+      base = serve_in_turn([{529, err}, {503, err}, {200, ok}])
+      with_api(base, "k", fn -> assert {:ok, %{text: "back"}} = Anthropic.complete(view) end)
+      for _ <- 1..3, do: assert_receive({:request, _})
+      refute_receive {:request, _}, 100
+
+      base = serve_in_turn([{500, err}, {502, err}, {529, err}, {529, err}])
+      with_api(base, "k", fn -> assert {:error, {:http, 529, _}} = Anthropic.complete(view) end)
+      for _ <- 1..4, do: assert_receive({:request, _})
+    end
+
     test "talks to the gateway over a socket file and never sends a key, even if it has one" do
       path = Path.join(System.tmp_dir!(), "molt-gw-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
       {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ifaddr: {:local, path}])

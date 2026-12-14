@@ -285,11 +285,21 @@ defmodule Molt.Model.OpenAITest do
       refute_receive {:request, _}, 100
     end
 
+    test "the pause before a retry grows with the attempt and comes from the :retry_base_ms setting" do
+      T.with_env(:retry_base_ms, 7, fn -> assert Enum.map(1..3, &Molt.Model.retry_pause/1) == [7, 28, 63] end)
+      # Unset (the suite sets it to a few milliseconds), the pauses are 2 s, 8 s and 18 s.
+      T.with_env(:retry_base_ms, nil, fn ->
+        Application.delete_env(:molt, :retry_base_ms)
+        assert Enum.map(1..3, &Molt.Model.retry_pause/1) == [2_000, 8_000, 18_000]
+      end)
+    end
+
     test "a status that is not retried is returned after one attempt" do
       base = serve_each([{400, %{"error" => %{"message" => "bad request"}}}])
       direct(base, "k", fn -> assert {:error, {:http, 400, _}} = OpenAI.complete(@view) end)
       assert_receive {:request, _}
-      refute_receive {:request, _}, 2_500
+      # A retry would come after the pause of `retry_base_ms` (5 ms in the suite); 200 ms is far more than that.
+      refute_receive {:request, _}, 200
     end
 
     test "a body that is not JSON is an error, not a crash" do

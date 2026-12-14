@@ -18,6 +18,12 @@ defmodule Molt.Model do
 
   @callback complete(view :: map) :: {:ok, map} | {:error, term}
 
+  @doc """
+  How long a backend waits before trying a failed call again, in milliseconds: attempt² times the `:retry_base_ms`
+  setting, so 2 s, 8 s and 18 s after the first, second and third attempt. Both backends use it.
+  """
+  def retry_pause(attempt), do: attempt * attempt * Molt.Config.get(:retry_base_ms)
+
   @doc "Asks the configured backend for the next reply, within the hourly budget."
   def complete(view) do
     with :ok <- Molt.Budget.spend(), do: backend().complete(view)
