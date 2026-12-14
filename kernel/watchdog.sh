@@ -50,7 +50,7 @@ nap() { sleep "$1" & wait $!; }
 
 start() {
   rm -f "$HEARTBEAT"
-  "$IN" mix run --no-halt >>"$MOLT_DATA/node.log" 2>&1 &
+  "$IN" "$ROOT/kernel/node.sh" >>"$MOLT_DATA/node.log" 2>&1 &
   NODE=$!
   echo "$NODE" >"$MOLT_DATA/node.pid"
   STARTED=$(date +%s)
