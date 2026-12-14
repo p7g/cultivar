@@ -12,6 +12,13 @@ defmodule Molt.Cluster.Sync do
   offers its newer commits. If each has commits the other lacks, nothing changes and both record a `cluster_diverged`
   `event` (source `promoter`) in the console log, with the same id on both so that it is written once.
 
+  What is not offered again by itself (the periodic comparison; an explicit `push/1` always offers): a commit that a peer
+  has refused for a reason that will not change by itself (`permanent?/1`: tests or smoke test failed, kernel touched,
+  failed after loading, diverged) is not offered to that peer again, and the state is derived from the `peer_promotion`
+  notes in the logs (`refusal_recorded?/3`), so it survives restarts. A new commit is a new offer. Outcomes that can change
+  by themselves are retried with a growing pause (`Molt.Cluster.backoff_ms/2`). A catch-up note is written only when the
+  outcome for that peer and commit differs from the last one recorded.
+
   Everything called on another node is called by name through `Molt.Cluster.call/5`, so a peer on older code, which lacks
   the function, is an ordinary outcome (`:older_code`).
   """
@@ -146,6 +153,19 @@ defmodule Molt.Cluster.Sync do
     end
   end
 
+  # Like `push/1`, but also returns the commit the peer ran (nil if not known) for the note.
+  defp push_noting(peer) do
+    case plan(peer) do
+      {:i_am_ahead, theirs} -> {send_bundle(peer, theirs), theirs}
+      {:diverged, theirs} -> (record_divergence(peer, theirs); {{:error, :diverged}, theirs})
+      other -> {push_result(other), nil}
+    end
+  end
+
+  defp push_result(:same), do: {:ok, :already}
+  defp push_result(:they_ahead), do: {:ok, :already}
+  defp push_result({:error, reason}), do: {:error, reason}
+
   defp send_bundle(peer, theirs) do
     file = Path.join(Molt.Config.get(:data_dir), "bundle-#{Molt.Event.new_id()}")
 
@@ -204,7 +224,7 @@ defmodule Molt.Cluster.Sync do
         peers
         |> Task.async_stream(
           fn peer ->
-            if peer in connected, do: {peer, push(peer)}, else: {peer, {:error, :not_connected}}
+            if peer in connected, do: {peer, push_noting(peer)}, else: {peer, {{:error, :not_connected}, nil}}
           end,
           timeout: Molt.Config.get(:cluster_adopt_ms) + 30_000,
           on_timeout: :kill_task,
@@ -212,8 +232,8 @@ defmodule Molt.Cluster.Sync do
         )
         |> Enum.zip(peers)
         |> Enum.each(fn
-          {{:ok, {peer, result}}, _} -> note(log, peer, tip, result, "promotion")
-          {_, peer} -> note(log, peer, tip, {:error, :timeout}, "promotion")
+          {{:ok, {peer, {result, theirs}}}, _} -> note(log, peer, tip, theirs, result, "promotion")
+          {_, peer} -> note(log, peer, tip, nil, {:error, :timeout}, "promotion")
         end)
       after
         release(holder)
@@ -224,29 +244,118 @@ defmodule Molt.Cluster.Sync do
   @doc """
   Compares this node's commit with a peer's and, if this node is strictly ahead, offers the newer commits (under the
   cluster lock). If the histories have diverged nothing changes and both nodes record it.
-  """
-  def catch_up(peer) do
-    case plan(peer) do
-      {:i_am_ahead, _} ->
-        case lock() do
-          {:ok, holder} ->
-            try do
-              # Look again under the lock: a promotion may have moved things.
-              with {:i_am_ahead, _} <- plan(peer), do: note("console", peer, Cluster.commit(), push(peer), "catch-up")
-            after
-              release(holder)
-            end
 
-          {:error, :lock_timeout} ->
-            :lock_timeout
+  Returns `:same`, `:they_ahead`, `{:error, reason}` (the comparison could not be made), `:lock_timeout`, `:diverged`,
+  `{:offered, commit, result}` (the peer was asked; `result` is as for `push/1`), or `:refused_before` / `:backing_off`
+  when the offer was left out (see the module doc). `opts[:backoff]` is `{commit, not_before_ms}` (monotonic time): the
+  pause `Molt.Cluster` keeps after a failure that can change by itself.
+
+  A tick costs: between equal nodes one `git rev-parse` and one call to the peer (which runs `rev-parse`); between diverged
+  nodes that plus two `merge-base` runs there and the (deduplicated) note; against a peer that refused this commit, that
+  plus reading the logs once. Only an offer runs a bundle, the peer's smoke test and unit tests, and it is not repeated.
+  """
+  def catch_up(peer, opts \\ []) do
+    case plan(peer) do
+      {:i_am_ahead, theirs} ->
+        mine = Cluster.commit()
+
+        case gate(peer, mine, theirs, opts[:backoff]) do
+          :offer -> offer_locked(peer)
+          skipped -> skipped
         end
 
       {:diverged, theirs} ->
         record_divergence(peer, theirs)
+        :diverged
 
       other ->
         other
     end
+  end
+
+  defp offer_locked(peer) do
+    case lock() do
+      {:ok, holder} ->
+        try do
+          # Look again under the lock: a promotion may have moved things.
+          case plan(peer) do
+            {:i_am_ahead, theirs} ->
+              commit = Cluster.commit()
+              result = send_bundle(peer, theirs)
+              note_if_new("console", peer, commit, theirs, result, "catch-up")
+              {:offered, commit, result}
+
+            other ->
+              other
+          end
+        after
+          release(holder)
+        end
+
+      {:error, :lock_timeout} ->
+        :lock_timeout
+    end
+  end
+
+  defp gate(peer, mine, theirs, backoff) do
+    cond do
+      match?({^mine, _}, backoff) and System.monotonic_time(:millisecond) < elem(backoff, 1) -> :backing_off
+      refusal_recorded?(peer, mine, theirs) -> :refused_before
+      true -> :offer
+    end
+  end
+
+  # -- what was recorded about offers --------------------------------------------------
+
+  # Reasons (the tag of `{tag, output}`) of a refusal that can change by itself: a failed bundle, a crash, a sender not yet known.
+  @transient_reasons ~w(bundle_failed promoter_crashed crashed unknown_sender bad_message no_commit unexpected)
+
+  @doc """
+  True if a `peer_promotion` note body records a refusal that will not change by itself, so the same commit is not
+  offered again by itself: the peer's checks failed (`tests_failed`, `smoke_test_failed`), the kernel was touched, the
+  commit failed after loading, or the histories diverged. Not connected, a timeout, older code and the transient reasons
+  in `@transient_reasons` can change by themselves and are retried. A refusal without a recorded reason counts as permanent.
+  """
+  def permanent?(%{"outcome" => "diverged"}), do: true
+  def permanent?(%{"outcome" => "refused"} = body), do: body["reason"] not in @transient_reasons
+  def permanent?(_), do: false
+
+  @doc "True if a push result is a refusal that will not change by itself (see `permanent?/1`)."
+  def permanent_result?(result) do
+    permanent?(%{"outcome" => outcome_of(result), "reason" => reason_of(result)})
+  end
+
+  @doc """
+  True if the logs record that `peer` refused `commit` for a reason that will not change by itself, and the peer still
+  runs the commit it ran then (`theirs`; notes from before that was recorded match any). The latest note for the peer and
+  commit decides. Reads every log on this node: the note may be in the log of the conversation that promoted.
+  """
+  def refusal_recorded?(peer, commit, theirs) do
+    case last_note(peer, commit) do
+      nil -> false
+      body -> permanent?(body) and body["peer_commit"] in [nil, theirs]
+    end
+  end
+
+  defp last_note(peer, commit) do
+    notes =
+      for log <- Molt.Log.logs(),
+          %{"type" => "peer_promotion", "body" => %{"peer" => ^peer, "commit" => ^commit} = body, "ts" => ts} <- Molt.Log.read(log) do
+        {ts, body}
+      end
+
+    case Enum.max_by(notes, &elem(&1, 0), fn -> nil end) do
+      nil -> nil
+      {_, body} -> body
+    end
+  end
+
+  defp note_if_new(log, peer, commit, theirs, result, kind) do
+    outcome = outcome_of(result)
+    last = last_note(peer, commit)
+
+    unless last && last["outcome"] == outcome && last["reason"] == reason_of(result) && last["peer_commit"] == theirs,
+      do: note(log, peer, commit, theirs, result, kind)
   end
 
   # -- what is written down ------------------------------------------------------------
@@ -263,13 +372,33 @@ defmodule Molt.Cluster.Sync do
       {:error, :timeout} -> {"timeout", "peer #{peer} did not answer in time about commit #{short}; it stays as it was"}
       {:error, :older_code} -> {"older_code", "peer #{peer} runs older code that cannot take commit #{short}; it stays as it was"}
       {:error, :diverged} -> {"diverged", "peer #{peer} refused commit #{short}: diverged (its commits are not an ancestor of this one); nothing changed there"}
-      {:error, reason} -> {"refused", "peer #{peer} refused commit #{short} and stays on its old code: " <> inspect(reason, limit: 30, printable_limit: 1_500)}
+      {:error, reason} -> {"refused", "peer #{peer} refused commit #{short} and stays on its old code: " <> inspect(reason, limit: 30, printable_limit: 1_500) <> retry_hint(peer, reason)}
     end
   end
 
-  defp note(log, peer, commit, result, kind) do
+  # The outcome word of a result, as in the first element of `describe/4` (which has the words that go with it).
+  defp outcome_of({:ok, :took}), do: "took"
+  defp outcome_of({:ok, :already}), do: "already"
+  defp outcome_of({:error, tag}) when tag in [:not_connected, :unreachable], do: "not_connected"
+  defp outcome_of({:error, tag}) when tag in [:timeout, :older_code, :diverged], do: Atom.to_string(tag)
+  defp outcome_of({:error, _}), do: "refused"
+
+  defp retry_hint(peer, reason) do
+    if permanent_result?({:error, reason}), do: "\n(Not offered again by itself; Molt.Cluster.Sync.push(#{inspect(peer)}) offers it again.)", else: ""
+  end
+
+  # `reason` is the tag of a refusal, `peer_commit` the commit the peer ran: what `refusal_recorded?/3` derives its state from.
+  defp reason_of({:error, {tag, _}}) when is_atom(tag), do: Atom.to_string(tag)
+  defp reason_of({:error, tag}) when is_atom(tag) and tag not in [:not_connected, :unreachable, :timeout, :older_code, :diverged], do: Atom.to_string(tag)
+  defp reason_of(_), do: nil
+
+  defp note(log, peer, commit, theirs, result, kind) do
     {outcome, text} = describe(peer, commit, result, kind)
-    body = %{"peer" => peer, "commit" => commit, "outcome" => outcome, "kind" => kind, "text" => text}
+
+    body =
+      %{"peer" => peer, "commit" => commit, "outcome" => outcome, "kind" => kind, "text" => text, "reason" => reason_of(result), "peer_commit" => theirs}
+      |> Map.reject(fn {_, v} -> is_nil(v) end)
+
     Molt.Log.append(Molt.Event.new(log, "promoter", "peer_promotion", body))
   end
 

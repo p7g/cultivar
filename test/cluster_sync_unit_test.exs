@@ -24,6 +24,25 @@ defmodule Molt.ClusterSyncUnitTest do
     end
   end
 
+  test "which refusals are not offered again by themselves, and which are retried" do
+    permanent = [{:tests_failed, "x"}, {:smoke_test_failed, "x"}, {:kernel_touched, ["kernel/a"]}, {:failed_after_loading_and_was_rolled_back, "x"}, :diverged, {:canary_failed, "x"}]
+    transient = [:not_connected, :unreachable, :timeout, :older_code, {:bundle_failed, "x"}, {:promoter_crashed, "x"}, {:crashed, :x}, :unknown_sender, {:unexpected, 1}, :no_commit]
+
+    for reason <- permanent, do: assert(Sync.permanent_result?({:error, reason}), inspect(reason))
+    for reason <- transient, do: refute(Sync.permanent_result?({:error, reason}), inspect(reason))
+    refute Sync.permanent_result?({:ok, :took})
+    assert Sync.permanent?(%{"outcome" => "refused"})
+    refute Sync.permanent?(%{"outcome" => "not_connected"})
+  end
+
+  test "the pause before a failure that can change by itself is tried again grows, and stops growing" do
+    assert Enum.map(1..4, &Molt.Cluster.backoff_ms(&1, 60_000)) == [120_000, 240_000, 480_000, 960_000]
+    assert Molt.Cluster.backoff_ms(40, 60_000) == 3_600_000
+    assert Molt.Cluster.backoff_ms(1, 7_200_000) == 7_200_000
+    assert Enum.map(0..3, &Molt.Cluster.resync_ms(&1, 5_000, 60_000)) == [5_000, 10_000, 20_000, 40_000]
+    assert Molt.Cluster.resync_ms(10, 5_000, 60_000) == 60_000
+  end
+
   test "a peer's note is shown to the console and to the model, and does not wake a loop" do
     event = Molt.Event.new("l", "promoter", "peer_promotion", %{"text" => "peer b took it"})
     refute Molt.Event.wake?(event)

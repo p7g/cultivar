@@ -258,7 +258,7 @@ defmodule Molt.Cluster do
       # Peers connected before this process started (their node came up first) give no nodeup: compare with them now.
       send(self(), :first_sync)
       Process.send_after(self(), :sync, Molt.Config.get(:cluster_sync_ms))
-      {:ok, %{connecting: false, syncing: %{}}}
+      {:ok, %{connecting: false, syncing: %{}, retries: %{}, backoff: %{}}}
     else
       :ignore
     end
@@ -272,7 +272,10 @@ defmodule Molt.Cluster do
 
   def handle_info(:connected_pass, state), do: {:noreply, %{state | connecting: false}}
   # A peer connected: compare commits with it (a node that was away may be behind, or ahead).
-  def handle_info({:nodeup, node}, state), do: {:noreply, sync(state, for(peer <- peers(), node_for(peer) == node, do: peer))}
+  def handle_info({:nodeup, node}, state) do
+    up = for peer <- peers(), node_for(peer) == node, do: peer
+    {:noreply, sync(forget(state, up), up)}
+  end
 
   def handle_info(:first_sync, state), do: {:noreply, sync(state, connected())}
 
@@ -283,10 +286,8 @@ defmodule Molt.Cluster do
 
   # A comparison that could not be made (the peer's application is still starting, or is on older code, or the lock was
   # busy) is tried again soon, besides the periodic one.
-  def handle_info({:sync_done, peer, result}, state) do
-    if match?({:error, _}, result) or result == :lock_timeout, do: Process.send_after(self(), {:resync, peer}, Molt.Config.get(:cluster_retry_ms))
-    {:noreply, state}
-  end
+  # How often and how soon each is tried again is in `settle/3`.
+  def handle_info({:sync_done, peer, result}, state), do: {:noreply, settle(state, peer, result)}
 
   def handle_info({:resync, peer}, state), do: {:noreply, sync(state, Enum.filter([peer], &(&1 in connected())))}
 
@@ -297,6 +298,62 @@ defmodule Molt.Cluster do
   def handle_info({:nodedown, _node}, state), do: {:noreply, state}
   def handle_info(_other, state), do: {:noreply, state}
 
+  @max_backoff_ms 3_600_000
+
+  @doc """
+  The pause after the `n`th failure in a row (n >= 1) that can change by itself, before the same thing is tried again:
+  `:cluster_sync_ms` doubled each time (a tick is skipped, then three, seven, ...), at most an hour (or one sync interval if that is longer).
+  """
+  def backoff_ms(n, sync_ms) when n >= 1, do: min(sync_ms * Integer.pow(2, min(n, 30)), max(@max_backoff_ms, sync_ms))
+
+  @doc "The pause before the quick re-comparison after the `n`th comparison in a row that could not be made (a peer still starting, on older code, a busy lock): `:cluster_retry_ms` doubled each time, at most one sync interval."
+  def resync_ms(n, retry_ms, sync_ms), do: min(retry_ms * Integer.pow(2, min(n, 30)), max(sync_ms, retry_ms))
+
+  # What a finished comparison means for the next one. A comparison that could not be made is tried again soon, with a
+  # growing pause. An offer that failed in a way that can change by itself is not repeated at every tick (`backoff`, in
+  # memory: after a restart the first tick tries again); one that failed in a way that cannot is never repeated by itself,
+  # which is derived from the notes (see `Molt.Cluster.Sync.refusal_recorded?/3`), not from this state.
+  defp settle(state, peer, result) do
+    case result do
+      {:error, _} ->
+        retry_soon(state, peer)
+
+      :lock_timeout ->
+        retry_soon(state, peer)
+
+      {:offered, _commit, {:ok, _}} ->
+        forget(state, [peer])
+
+      {:offered, commit, {:error, _} = failed} ->
+        if Molt.Cluster.Sync.permanent_result?(failed) do
+          forget(state, [peer])
+        else
+          n =
+            case state.backoff[peer] do
+              {^commit, n, _} -> n + 1
+              _ -> 1
+            end
+
+          next_at = System.monotonic_time(:millisecond) + backoff_ms(n, Molt.Config.get(:cluster_sync_ms))
+          %{state | backoff: Map.put(state.backoff, peer, {commit, n, next_at}), retries: Map.delete(state.retries, peer)}
+        end
+
+      :backing_off ->
+        state
+
+      _ ->
+        %{state | retries: Map.delete(state.retries, peer)}
+    end
+  end
+
+  defp retry_soon(state, peer) do
+    n = Map.get(state.retries, peer, 0)
+    Process.send_after(self(), {:resync, peer}, resync_ms(n, Molt.Config.get(:cluster_retry_ms), Molt.Config.get(:cluster_sync_ms)))
+    %{state | retries: Map.put(state.retries, peer, n + 1)}
+  end
+
+  defp forget(state, peers), do: %{state | retries: Map.drop(state.retries, peers), backoff: Map.drop(state.backoff, peers)}
+
   # Compares commits with each peer in a task (a promotion may follow, so not here), one at a time per peer.
   defp sync(state, peers) do
     Enum.reduce(peers, state, fn peer, state ->
@@ -304,7 +361,8 @@ defmodule Molt.Cluster do
         state
       else
         me = self()
-        {:ok, pid} = Task.Supervisor.start_child(Molt.Tasks, fn -> send(me, {:sync_done, peer, Molt.Cluster.Sync.catch_up(peer)}) end)
+        backoff = with {commit, _n, next_at} <- state.backoff[peer], do: {commit, next_at}
+        {:ok, pid} = Task.Supervisor.start_child(Molt.Tasks, fn -> send(me, {:sync_done, peer, Molt.Cluster.Sync.catch_up(peer, backoff: backoff)}) end)
         %{state | syncing: Map.put(state.syncing, peer, Process.monitor(pid))}
       end
     end)

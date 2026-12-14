@@ -70,6 +70,15 @@ defmodule Molt.ClusterSyncRig do
     git(repo, ["rev-parse", "HEAD"])
   end
 
+  # How many times a function has been called on a node since `count_calls/2` was started on it (`:erlang.trace_pattern` call counting).
+  def count_calls(n, {_m, _f, _a} = mfa), do: rpc(n, :erlang, :trace_pattern, [mfa, true, [:call_count]])
+  def calls(n, mfa), do: rpc(n, :erlang, :trace_info, [mfa, :call_count]) |> elem(1)
+
+  # Waits until no comparison with a peer is running on the node (the connection's own sync has finished).
+  def settle(n), do: Peers.wait(fn -> rpc(n, :sys, :get_state, [Molt.Cluster]).syncing == %{} end, 30_000)
+
+  def catch_up_notes(n), do: Enum.filter(notes(n), &(&1["kind"] == "catch-up"))
+
   def probe, do: "defmodule Molt.Probe do\n  def hi, do: :hello\nend\n"
 
 end
@@ -157,6 +166,76 @@ defmodule Molt.ClusterSyncTest do
     assert note["text"] =~ "tests_failed"
     assert commit(b) == before
     assert git(repos.b, ["rev-parse", "HEAD"]) == before
+  end
+
+  test "a refused commit is not offered again: not at a tick, not after a restart; an explicit push and a newer commit are" do
+    %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair(fn _, _ -> :ok end, adopt_checks: {:fail, {:tests_failed, "1 test, 1 failure"}})
+    wait_connected(a, names.b)
+    settle(a)
+    receive_mfa = {Molt.Cluster.Sync, :receive_commit, 1}
+    count_calls(b, receive_mfa)
+    tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "break")
+
+    # a promotion's offer writes its note in the promoting log (not the console): that also counts
+    rpc(a, Molt.Cluster.Sync, :offer, [tip, "some-conversation", nil])
+    Peers.wait(fn -> Enum.any?(rpc(a, Molt.Log, :read, ["some-conversation"]), &(&1["body"]["peer"] == names.b)) end, 60_000)
+    assert calls(b, receive_mfa) == 1
+
+    # the periodic comparison leaves it alone (`:sync` is what the timer sends), and so does a comparison on demand
+    pid = rpc(a, Process, :whereis, [Molt.Cluster])
+
+    send_tick = fn ->
+      rpc(a, Kernel, :send, [rpc(a, Process, :whereis, [Molt.Cluster]), :sync])
+      settle(a)
+    end
+
+    send_tick.()
+    assert rpc(a, Molt.Cluster.Sync, :catch_up, [names.b]) == :refused_before
+    assert calls(b, receive_mfa) == 1
+    assert catch_up_notes(a) == []
+
+    # a restart of the cluster process (it compares at once when it starts) changes nothing: the notes are the memory
+    rpc(a, Process, :exit, [pid, :kill])
+    Peers.wait(fn -> (p = rpc(a, Process, :whereis, [Molt.Cluster])) != nil and p != pid end, 30_000)
+    wait_connected(a, names.b)
+    Process.sleep(1_500)
+    settle(a)
+    send_tick.()
+    assert calls(b, receive_mfa) == 1
+
+    # an explicit push offers again, whatever happened before
+    assert {:error, {:tests_failed, _}} = rpc(a, Molt.Cluster.Sync, :push, [names.b])
+    assert calls(b, receive_mfa) == 2
+
+    # a newer commit is a new offer; its refusal is noted once, however often it is compared
+    tip2 = commit_file(repos.a, "lib/molt/probe2.ex", "defmodule Molt.Probe2 do\nend\n", "break more")
+    assert {:offered, ^tip2, {:error, {:tests_failed, _}}} = rpc(a, Molt.Cluster.Sync, :catch_up, [names.b])
+    assert calls(b, receive_mfa) == 3
+    assert rpc(a, Molt.Cluster.Sync, :catch_up, [names.b]) == :refused_before
+    send_tick.()
+    assert calls(b, receive_mfa) == 3
+    assert [note] = catch_up_notes(a)
+    assert %{"commit" => ^tip2, "outcome" => "refused", "reason" => "tests_failed"} = note
+    assert note["text"] =~ "Not offered again by itself"
+    assert commit(b) != tip2
+  end
+
+  test "an outcome that can change by itself (not connected, a timeout) is offered again; a note is written when the outcome is new" do
+    %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair()
+    wait_connected(a, names.b)
+    settle(a)
+    tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "probe")
+
+    for {outcome, ts} <- [{"not_connected", "2020-01-01T00:00:00Z"}, {"timeout", "2020-01-01T00:00:01Z"}] do
+      body = %{"peer" => names.b, "commit" => tip, "outcome" => outcome, "kind" => "promotion", "text" => outcome}
+      event = rpc(a, Molt.Event, :new, ["console", "promoter", "peer_promotion", body, %{"ts" => ts}])
+      {:ok, _} = rpc(a, Molt.Log, :append, [event])
+    end
+
+    refute rpc(a, Molt.Cluster.Sync, :refusal_recorded?, [names.b, tip, commit(b)])
+    assert {:offered, ^tip, {:ok, :took}} = rpc(a, Molt.Cluster.Sync, :catch_up, [names.b])
+    assert commit(b) == tip
+    assert [%{"outcome" => "took", "commit" => ^tip}] = catch_up_notes(a)
   end
 
   test "a peer on older code (without the sync functions) stays as it was, and the note says so" do
