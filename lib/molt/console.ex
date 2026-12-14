@@ -175,7 +175,7 @@ defmodule Molt.Console do
       "molt console. This is a new conversation: it starts when you send your first message. " <>
         "/continue picks up the latest earlier one, /resume NAME another one (/logs lists them, /new starts afresh). " <>
         "Also: /later <text> queues a follow-up, /compact [focus] compacts the context, /cancel stops the current turn, " <>
-        "/notices lists recent notices, /nodes shows the cluster.\n"
+        "/notices lists recent notices, /context shows the model's window and the compaction threshold, /nodes shows the cluster.\n"
     )
 
     conn = %{log: nil, token: Base.encode32(:crypto.strong_rand_bytes(5), case: :lower, padding: false)}
@@ -272,6 +272,9 @@ defmodule Molt.Console do
 
       "/notices" ->
         {conn, {:info, notices_text()}}
+
+      "/context" ->
+        {conn, {:info, Molt.Window.report(if(conn.log, do: Molt.Log.read(conn.log)))}}
 
       "/nodes" ->
         {conn, handle_line(line)}

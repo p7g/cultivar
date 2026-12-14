@@ -43,6 +43,7 @@ A message sent while a turn is running is seen by the next model call. Commands:
 | `/logs` | list the console conversations, newest first: id, last active (UTC), number of messages, the start of the first message |
 | `/new` | detach and start afresh (the log is created at the next message) |
 | `/notices` | list the 20 most recent notices (below), and count them as seen |
+| `/context` | the model, its context window and where that figure came from, the compaction threshold in tokens, and the size the last model call of this conversation reported |
 | `/nodes` | this node, its peers and their commits |
 
 | Line | Effect |
@@ -149,7 +150,8 @@ For the node (passed into the sandbox):
 | `MOLT_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
 | `MOLT_DATA` | `<checkout>/data` | data directory |
 | `MOLT_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
-| `MOLT_COMPACT_AT_TOKENS` | `100000` | compact before a model call when the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`) is above this. Set it for the model's window |
+| `MOLT_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A token figure is capped at 90% of the window when that is known; a share is taken of it. With an unknown window the threshold is 100000 tokens (or the setting if smaller), logged once per model. `/context` shows the figures. Replaces `MOLT_COMPACT_AT_TOKENS`, which is no longer read |
+| `MOLT_CONTEXT_WINDOW` | unset | the model's context window in tokens. Overrides what the provider says. Without it the node asks the gateway (`GET /v1/models/MODEL`, once per model, `anthropic` backend only), remembers the answer in `data/context_windows.json`, and otherwise learns it from a "prompt is too long: N tokens > M maximum" error |
 | `MOLT_COMPACT_KEEP_TOKENS` | `20000` | how much of the newest conversation stays verbatim when compacting (estimated at 4 characters per token) |
 | `MOLT_CACHE_TTL` | `5m` | how long the Anthropic prompt cache keeps what it stores: `5m` or `1h`. With `1h` every cache breakpoint asks for `ttl: 1h` (cache writes cost more) |
 | `MOLT_IDLE_COMPACT` | `on` with `MOLT_CACHE_TTL=1h` (not for the `openai` backend), else `off` | `on` or `off`: a loop that has gone quiet compacts a little before the cache would expire, so the summary call still reads the old prefix at the cached price |

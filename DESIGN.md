@@ -67,8 +67,9 @@ not "repair in place".
 | `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
 | `Molt.Budget` | Caps model calls per hour. |
 | `Molt.Health`, `Molt.Heartbeat` | Self-check, and the file the watchdog watches. |
-| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
+| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/context`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
 | `Molt.Conversations` | Which logs are console conversations (`console` and ids of that form): new ids, listing, last activity, resolving a name or prefix. |
+| `Molt.Window` | The context window of a model and the one compaction threshold (`MOLT_COMPACT_AT`). Window from `MOLT_CONTEXT_WINDOW`, else the gateway (`GET /v1/models/MODEL`, asked once per model), else a "N tokens > M maximum" error; remembered in `data/context_windows.json`. A token threshold is capped at 90% of a known window; unknown window: 100000. |
 | `Molt.Notices` | The fixed `notices` log: notes for the owner that belong to no conversation, and which of them have been shown (derived from `notices_shown` events). |
 
 ### The kernel (outside the node, frozen)
@@ -239,7 +240,7 @@ the log alone, so the canary (which reads the log from disk) builds the identica
 - **Triggers.** (1) A request: `/compact [focus]` or `Molt.Compact.request/1` from eval.
   Both only append a `compact_request`, so a request from inside an eval cannot deadlock;
   the loop performs it between the steps of a turn, or at once when idle. (2) Size: before a
-  model call, if the last reported context size is above `MOLT_COMPACT_AT_TOKENS`.
+  model call, if the last reported context size is above the threshold of `Molt.Window`: `MOLT_COMPACT_AT` (tokens, default 300000, or a share such as `70%`) against the model's context window.
   `Molt.Model.context_size/1` gives one number for every backend. Only a size reported
   after the latest `compacted` or `compact_skipped` counts, so stale sizes and failed
   attempts do not repeat. (3) A model call that fails with "prompt too long": compact and

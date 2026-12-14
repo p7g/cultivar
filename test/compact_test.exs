@@ -280,7 +280,7 @@ defmodule Molt.CompactTest do
     test "size: compacts before a model call when the last reported size is high, in the middle of a turn" do
       log = T.log()
 
-      with_settings([fake_usage: true, compact_at_tokens: 300, compact_keep_tokens: 30], fn ->
+      with_settings([fake_usage: true, compact_at: 300, compact_keep_tokens: 30], fn ->
         T.message(log, "first")
         T.await(log, &(length(T.texts(&1)) == 1))
         refute Enum.any?(Molt.Log.read(log), &(&1["type"] == "compacted"))
@@ -303,7 +303,7 @@ defmodule Molt.CompactTest do
     test "size: does not compact below the setting" do
       log = T.log()
 
-      with_settings([fake_usage: true, compact_at_tokens: 100_000, compact_keep_tokens: 30], fn ->
+      with_settings([fake_usage: true, compact_at: 100_000, compact_keep_tokens: 30], fn ->
         T.message(log, "first " <> big(2_000))
         T.await(log, &(length(T.texts(&1)) == 1))
         T.message(log, "second")
@@ -430,7 +430,7 @@ defmodule Molt.CompactTest do
     test "size trigger: a crash does not kill the turn and is not retried on every step" do
       log = T.log()
 
-      with_settings([fake_usage: true, compact_at_tokens: 300, compact_keep_tokens: nil], fn ->
+      with_settings([fake_usage: true, compact_at: 300, compact_keep_tokens: nil], fn ->
         T.message(log, "first")
         T.await(log, &(length(T.texts(&1)) == 1))
         T.message(log, "eval: \"mid-turn\" # " <> big(2_000))
