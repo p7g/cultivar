@@ -9,7 +9,7 @@ defmodule Molt.Console do
 
   Each connection has one conversation attached at a time (see `Molt.Conversations`). A new connection starts a
   **new** conversation: it gets no log, and so no id, until you send the first message (the id is then
-  `YYYYMMDD-HHMMSS-xxxx`). Each line you send is a message in the attached conversation's log, which the running turn
+  `YYYYMMDD-HHMMSS-xxxxxxxx`). Each line you send is a message in the attached conversation's log, which the running turn
   picks up at its next model call. Everything that happens in that log is printed back, to every connection attached
   to it. A line another connection sent is shown as `[console, another connection] ...`.
 

@@ -3,7 +3,7 @@ defmodule Molt.Conversations do
   The console's conversations: logs the owner talks to. A console connection starts a new one unless it asks to
   continue an earlier one (see `Molt.Console`).
 
-  A conversation id is `YYYYMMDD-HHMMSS-xxxx`: the UTC time the first message was sent and four random characters
+  A conversation id is `YYYYMMDD-HHMMSS-xxxxxxxx`: the UTC time the first message was sent and eight random characters
   (a-z, 2-7), so ids sort by creation time and two started in the same second differ. The old fixed log `console`
   also counts as a conversation. No other log is one: `notices`, the logs of other nodes' messages and so on are not
   listed and cannot be attached to.
@@ -12,13 +12,15 @@ defmodule Molt.Conversations do
   `peer_promotion`), so a promotion does not make every conversation look recent.
   """
 
-  @id ~r/\A\d{8}-\d{6}-[a-z2-7]{4}\z/
+  # Eight random characters (40 bits). With four, two connections opened in the same second could be handed the
+  # same id before either had sent a message (and so before a log existed to check against). Four are still accepted.
+  @id ~r/\A\d{8}-\d{6}-[a-z2-7]{4,8}\z/
   @passive ~w(code_changed peer_promotion)
 
   @doc "A new, unused conversation id."
   def new_id do
     stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%d-%H%M%S")
-    random = :crypto.strong_rand_bytes(3) |> Base.encode32(case: :lower, padding: false) |> binary_part(0, 4)
+    random = :crypto.strong_rand_bytes(5) |> Base.encode32(case: :lower, padding: false)
     id = stamp <> "-" <> random
     if Molt.Log.read(id) == [], do: id, else: new_id()
   end

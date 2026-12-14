@@ -31,8 +31,8 @@ nc -U data/console.sock
 ```
 
 Every connection starts a **new conversation**. Its log (`data/logs/`) is created when you send
-the first message, and its id says when that was: `YYYYMMDD-HHMMSS-xxxx`, in UTC (for example
-`20260314-091502-k3fq`; the last four characters are random, so two started in the same second
+the first message, and its id says when that was: `YYYYMMDD-HHMMSS-xxxxxxxx`, in UTC (for example
+`20260314-091502-k3fqx7mb`; the last eight characters are random, so two started in the same second
 differ). The log from before this existed, `console`, is just one more conversation you can resume.
 A message sent while a turn is running is seen by the next model call. Commands:
 
