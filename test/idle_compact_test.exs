@@ -3,6 +3,13 @@ defmodule Molt.IdleCompactTest do
   # Lifetimes are injected as a few hundred milliseconds through settings.
   use ExUnit.Case
 
+  # The timer fires 150 ms after the start of the last call (see `fast/1`). The tests that wait for it to fire wait for the
+  # compaction itself, with a long limit. The ones that prove it does NOT fire wait `quiet` ms after the reply, which is
+  # more than twice the timer's delay: the timer would have fired by then, and a longer wait would only slow the suite.
+  # (If the machine is so loaded that the timer is later than that, these tests pass without proving much; they never fail
+  # for it.)
+  @quiet 400
+
   defp big(n), do: String.duplicate("x", n)
 
   # Cache lifetime 600 ms, margin 450 ms: the timer fires 150 ms after the start of the last call.
@@ -23,7 +30,7 @@ defmodule Molt.IdleCompactTest do
       # It is derived from the log and nothing is left outstanding; the next turn starts from the summary.
       assert [%{text: "[The earlier part" <> _} | _] = Molt.Context.build(log, events).messages
       assert length(compactions(log)) == 1
-      Process.sleep(700)
+      Process.sleep(300)
       # The size is not reported again until a new call, so it does not repeat.
       assert length(compactions(log)) == 1
     end)
@@ -47,7 +54,7 @@ defmodule Molt.IdleCompactTest do
       log = T.log()
       T.message(log, "first " <> big(2_000))
       T.await(log, &(length(T.texts(&1)) == 1))
-      Process.sleep(900)
+      Process.sleep(@quiet)
       assert compactions(log) == []
     end)
   end
@@ -57,7 +64,7 @@ defmodule Molt.IdleCompactTest do
       log = T.log()
       T.message(log, "first " <> big(2_000))
       T.await(log, &(length(T.texts(&1)) == 1))
-      Process.sleep(900)
+      Process.sleep(@quiet)
       assert compactions(log) == []
     end)
   end
@@ -67,12 +74,15 @@ defmodule Molt.IdleCompactTest do
       log = T.log()
       T.message(log, "first " <> big(2_000))
       T.await(log, &(length(T.texts(&1)) == 1))
-      # The timer is set for 150 ms after that call. This turn starts at once and its eval runs well past it.
-      T.message(log, "eval: Process.sleep(500)")
-      Process.sleep(350)
+      # The timer is set for 150 ms after that call. This turn starts at once and its eval is held open past it.
+      key = T.hold_key()
+      T.message(log, ~s|eval: Molt.Model.Fake.await_release("#{key}")|)
+      T.await_held(key)
+      Process.sleep(250)
       events = Molt.Log.read(log)
       refute Enum.any?(events, &(&1["type"] == "eval_result")), "the eval should still be running"
       assert compactions(log) == []
+      T.release(key)
       T.await(log, &(length(T.texts(&1)) == 2))
     end)
   end
@@ -90,7 +100,7 @@ defmodule Molt.IdleCompactTest do
     with_settings(fast(), fn ->
       log = log_with_call(System.os_time(:millisecond) - 10_000)
       {:ok, _} = Molt.Router.ensure_loop(log)
-      Process.sleep(500)
+      Process.sleep(250)
       assert compactions(log) == []
     end)
   end

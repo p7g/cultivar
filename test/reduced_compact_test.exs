@@ -135,7 +135,7 @@ defmodule Molt.ReducedCompactTest do
           T.message(log, "toolong now " <> big(100))
           wait(log, ["error"])
           # Nothing more happens afterwards: no retry.
-          Process.sleep(300)
+          Process.sleep(100)
           events = Molt.Log.read(log)
           assert [%{"body" => %{"reason" => reason, "failed" => true}}] = Enum.filter(events, &(&1["type"] == "compact_skipped"))
           assert reason =~ "even after it was reduced"

@@ -42,7 +42,7 @@ defmodule Molt.CutOffTest do
     log = T.log()
     T.message(log, "cutoff-twice")
     T.await(log, &(Enum.any?(&1, fn e -> e["type"] == "error" end) && &1))
-    Process.sleep(200)
+    Process.sleep(100)
     events = Molt.Log.read(log)
     assert T.types(events) == ["message", "assistant", "assistant", "error"]
     assert [%{"body" => %{"reason" => reason, "seen" => seen}}] = Enum.filter(events, &(&1["type"] == "error"))

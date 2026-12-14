@@ -227,7 +227,7 @@ defmodule Molt.Model.Anthropic do
         {:ok, JSON.decode!(response)}
 
       {:ok, {{_, status, _}, _headers, _response}} when status in [500, 502, 503, 529] and attempt < 4 ->
-        Process.sleep(attempt * attempt * 2_000)
+        Process.sleep(Molt.Model.retry_pause(attempt))
         post(path, body, attempt + 1)
 
       {:ok, {{_, status, _}, _headers, response}} ->

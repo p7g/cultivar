@@ -8,6 +8,8 @@ defmodule Molt.Model.Fake do
     * an eval result            -> replies `done: <the result text>`
     * `eval: <code>`            -> asks for that code to be evaluated
     * `sleep: <ms>`             -> waits, then replies `slept`
+    * `hold: <key>`            -> waits until a test calls `release(key)` (or 30 s pass), then replies `held`; `holding?(key)` is true meanwhile.
+                                  Holds a turn open without a fixed sleep. `await_release/1` does the same from inside an eval
     * `fail`                    -> returns an error
     * `cutoff`                  -> a reply cut off at the output limit with nothing in it; `cutoff-twice` is cut off again after the note that follows; `cutoff-eval: <code>` is cut off with an eval call
     * the note that follows a cut-off reply -> `continued` (or a second cut-off, see `cutoff-twice`)
@@ -83,6 +85,7 @@ defmodule Molt.Model.Fake do
       %{role: "result", text: text} -> reply("done: " <> text)
       %{role: "user", text: "eval: " <> code} -> reply("", [%{"id" => "fake-" <> Molt.Event.new_id(), "code" => code}])
       %{role: "user", text: "sleep: " <> ms} -> (Process.sleep(String.to_integer(String.trim(ms))); reply("slept"))
+      %{role: "user", text: "hold: " <> key} -> (await_release(String.trim(key)); reply("held"))
       %{role: "user", text: "fail"} -> {:error, :fake_failure}
       # Refuses until the view starts with a compaction summary.
       %{role: "user", text: "toolong" <> _} when not compacted? -> {:error, {:http, 400, ~s({"error":{"message":"prompt is too long: 999999 tokens > 200000 maximum"}})}}
@@ -90,6 +93,26 @@ defmodule Molt.Model.Fake do
       _ -> reply("echo:")
     end
   end
+
+  @doc "Blocks until `release(key)` is called, for at most `timeout_ms`. While it waits, `holding?(key)` is true."
+  def await_release(key, timeout_ms \\ 30_000) do
+    :persistent_term.put({__MODULE__, :holding, key}, true)
+    poll_release(key, System.monotonic_time(:millisecond) + timeout_ms)
+  end
+
+  defp poll_release(key, deadline) do
+    cond do
+      :persistent_term.get({__MODULE__, :released, key}, false) -> :ok
+      System.monotonic_time(:millisecond) > deadline -> :timeout
+      true -> (Process.sleep(5); poll_release(key, deadline))
+    end
+  end
+
+  @doc "Lets everything waiting on `key` (now or later) go on."
+  def release(key), do: :persistent_term.put({__MODULE__, :released, key}, true)
+
+  @doc "True once something has started waiting on `key`."
+  def holding?(key), do: :persistent_term.get({__MODULE__, :holding, key}, false)
 
   # A reply that stopped at the output limit: with nothing in it (it was reasoning), or with an eval call that may be incomplete.
   defp cut_off(evals \\ []), do: {:ok, %{text: "", evals: evals, extra: %{"truncated" => true, "stop_reason" => "max_tokens"}}}
