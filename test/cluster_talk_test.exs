@@ -95,7 +95,10 @@ defmodule Molt.ClusterTalkTest do
   test "an ask whose answering log is tainted does not hand its reply to the eval", %{peer: peer, name: name} do
     log = "talk:" <> Molt.Event.new_id()
     dirty = tainted_log()
-    assert {:error, {:reply_untrusted, _}} = from_turn(dirty, fn -> Molt.Cluster.ask(name, log, "hi", 10) end)
+    assert {:error, {:reply_untrusted, why}} = from_turn(dirty, fn -> Molt.Cluster.ask(name, log, "hi", 10) end)
+    # The refusal says why, and does not point the model at another way to read the reply.
+    refute why =~ "Molt.Log"
+    refute why =~ "echo: hi"
     assert List.last(remote_log(peer, log))["body"]["text"] == "echo: hi"
   end
 

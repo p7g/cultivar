@@ -30,14 +30,19 @@ defmodule Molt.Cluster.Sync do
   @doc """
   Takes the cluster-wide promotion lock, waiting up to `:cluster_lock_ms`. Returns `{:ok, holder}` (`holder` is nil when
   this node is not in a cluster) or `{:error, :lock_timeout}`. The lock belongs to a small process that sets an Erlang
-  `:global` lock on this node and its connected peers; `release/1` frees it, and so does its lease running out.
+  `:global` lock on this node and its connected peers.
+
+  The lock has an owner, the calling process unless `owner` is given, and lasts as long as the owner does: it is freed
+  by `release/1`, when the owner ends (an eval that is cancelled or times out), or when its lease runs out. `transfer/2`
+  hands it to another process, as the promoter does when it takes over a promotion and again when the peers are offered
+  the commit.
   """
-  def lock(timeout_ms \\ nil) do
+  def lock(timeout_ms \\ nil, owner \\ self()) do
     if Cluster.cluster?() do
       timeout_ms = timeout_ms || Molt.Config.get(:cluster_lock_ms)
       me = self()
       ref = make_ref()
-      holder = spawn(fn -> hold(me, ref, System.monotonic_time(:millisecond) + timeout_ms) end)
+      holder = spawn(fn -> hold(me, owner, ref, System.monotonic_time(:millisecond) + timeout_ms) end)
 
       receive do
         {^ref, :locked} -> {:ok, holder}
@@ -52,34 +57,74 @@ defmodule Molt.Cluster.Sync do
     end
   end
 
-  @doc "Frees a lock taken by `lock/1`."
+  @doc "Frees a lock taken by `lock/2`."
   def release(nil), do: :ok
   def release(holder), do: (send(holder, :release); :ok)
 
-  defp hold(caller, ref, deadline) do
+  @doc """
+  Makes `pid` the owner of the lock `holder`, so that the lock lasts as long as `pid` does. Returns `:ok`, or
+  `{:error, :lock_lost}` if the lock was already freed (its owner ended, or its lease ran out).
+  """
+  def transfer(nil, _pid), do: :ok
+
+  def transfer(holder, pid) do
+    watch = Process.monitor(holder)
+    tag = make_ref()
+    send(holder, {:transfer, self(), tag, pid})
+
+    receive do
+      {^tag, :ok} ->
+        Process.demonitor(watch, [:flush])
+        :ok
+
+      {:DOWN, ^watch, _, _, _} ->
+        {:error, :lock_lost}
+    end
+  end
+
+  defp hold(caller, owner, ref, deadline) do
     id = {:molt_promotion, self()}
+    watch = Process.monitor(owner)
 
-    if acquire(id, deadline) do
+    if acquire(id, deadline, watch) do
       send(caller, {ref, :locked})
-      lease = Molt.Config.get(:cluster_adopt_ms) + 120_000
-
-      receive do
-        :release -> :ok
-      after
-        lease -> :ok
-      end
-
+      held(watch, System.monotonic_time(:millisecond) + Molt.Config.get(:cluster_adopt_ms) + 120_000)
       :global.del_lock(id, lock_nodes())
     else
       send(caller, {ref, :timeout})
     end
   end
 
-  defp acquire(id, deadline) do
-    cond do
-      :global.set_lock(id, lock_nodes(), 0) -> true
-      System.monotonic_time(:millisecond) >= deadline -> false
-      true -> (Process.sleep(100 + :rand.uniform(200)); acquire(id, deadline))
+  # Until it is released, its owner ends, or the lease runs out.
+  defp held(watch, until) do
+    receive do
+      :release ->
+        :ok
+
+      {:DOWN, ^watch, _, _, _} ->
+        :ok
+
+      {:transfer, from, tag, pid} ->
+        Process.demonitor(watch, [:flush])
+        watch = Process.monitor(pid)
+        send(from, {tag, :ok})
+        held(watch, until)
+    after
+      max(until - System.monotonic_time(:millisecond), 0) -> :ok
+    end
+  end
+
+  # Gives up when the deadline passes, or when the owner ends while it waits.
+  defp acquire(id, deadline, watch) do
+    receive do
+      {:DOWN, ^watch, _, _, _} -> false
+    after
+      0 ->
+        cond do
+          :global.set_lock(id, lock_nodes(), 0) -> true
+          System.monotonic_time(:millisecond) >= deadline -> false
+          true -> (Process.sleep(100 + :rand.uniform(200)); acquire(id, deadline, watch))
+        end
     end
   end
 
@@ -213,10 +258,11 @@ defmodule Molt.Cluster.Sync do
 
   @doc """
   Offers the commit a promotion just made to every peer, in parallel, and writes one `peer_promotion` event per peer to
-  `log` (the promoting log). Frees the promotion lock `holder` when all have answered. Runs in a task: the promotion does not wait for it.
+  `log` (the promoting log). The task takes over the promotion lock `holder` and frees it when all have answered. The
+  promotion does not wait for it.
   """
   def offer(tip, log, holder) do
-    Task.Supervisor.start_child(Molt.Tasks, fn ->
+    started = Task.Supervisor.start_child(Molt.Tasks, fn ->
       try do
         peers = Cluster.peers()
         connected = Cluster.connected()
@@ -239,6 +285,14 @@ defmodule Molt.Cluster.Sync do
         release(holder)
       end
     end)
+
+    # The task owns the lock from here, so it lasts until the peers have answered, whatever happens to the caller.
+    case started do
+      {:ok, pid} -> transfer(holder, pid)
+      _ -> release(holder)
+    end
+
+    started
   end
 
   @doc """
