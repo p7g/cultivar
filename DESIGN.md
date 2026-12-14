@@ -1,26 +1,43 @@
 # molt: design
 
-molt is an agent harness that can modify its own source while it runs. It is
-inspired by Pi (pi.dev), reimagined on a runtime built for changing a live
-system: Elixir on the BEAM.
+molt is a personal agent that runs as a long-lived service on its owner's
+machine, built on Elixir and the BEAM. It is inspired by Pi (pi.dev): a small
+core, one way to act, and an agent that grows its own tools.
 
 This document records the decisions behind the design and the reasons for them.
 It is the context for anyone, human or model, who picks the project up.
 
 ## The idea
 
-Pi keeps a tiny core and lets the agent write its own extensions. Smalltalk and
-Lisp go further: the program is a live, mutable system and you change it from
-inside. molt takes that second model seriously. The agent does not edit a
-repository from outside and restart; it lives in the running node, inspects it,
-and replaces its own modules while they run.
+molt is meant to be an agent you can leave running: one that holds many
+conversations, reads things its owner did not write, and stays contained while
+it does. What it is for, in order:
 
-The BEAM was chosen over Smalltalk and Common Lisp because it trades a persistent
-image for something an LLM-written system needs more: surviving its own mistakes.
+1. **Contained.** Everything the agent can reach is decided by a small kernel
+   outside it: a sandbox with no network, a gateway that holds the keys and the
+   budget, and a watchdog. Anything that has read untrusted content loses the
+   ability to run code.
+2. **Legible.** All state is plain data on disk: append-only logs, a git
+   checkout. The owner can always see what happened and why.
+3. **Able to improve itself, through one ordinary path.** The agent can fix its
+   own bugs and add its own tools: it edits a branch, the change is tested in
+   fresh VMs and checked against the real model, and only then loaded. Every
+   change is a commit the owner can read and revert. The kernel is not part of
+   this: the agent can draft a change to it, but only the owner can apply one.
 
-- Isolated processes under supervisors. A bad self-written module crashes one
-  process, not the system.
-- Hot code loading with two live versions of a module.
+The third point is a means, not the goal. It saves the owner from writing every
+module by hand, and it is how most of molt's body has been built so far: the
+owner describes a problem, molt builds, tests and promotes the fix. Open-ended
+self-modification, where the agent reshapes itself with less supervision, is
+explored in a separate project, kudzu. molt stays conservative about it.
+
+The BEAM was chosen because it is good at surviving mistakes, its own and the
+agent's:
+
+- Isolated processes under supervisors. A bad module crashes one process, not
+  the system.
+- Hot code loading with two live versions of a module, so a change to the body
+  does not interrupt the conversations running on it.
 - Live introspection of every process.
 - A maintained ecosystem.
 
@@ -30,9 +47,9 @@ not "repair in place".
 
 ## Principles
 
-1. **The embryo needs to be recoverable and legible, not good.** It can rewrite
-   anything that is bad. The design effort goes into the few things it cannot
-   easily modify its way out of.
+1. **Put the design effort where change is hard.** The body can be improved
+   later, by the owner or by molt. The boundary, the log format and the
+   recovery path cannot easily be fixed from inside, so they get the care.
 2. **All state is plain data on disk.** Code can only be swapped safely if
    nothing important lives in the code's own memory. Any process can be killed
    and rebuilt from its log.
@@ -128,7 +145,8 @@ them, by hand.
 
 Inside, there is no network, no view of other processes, no home directory, no
 capabilities, and a clean environment. The checkout is writable except for the
-kernel. Two socket files are the only ways across: the gateway's, for model
+kernel. For scratch work the node has a private `/tmp` (memory only, emptied
+whenever the node restarts) and `data/home` as its home directory. Two socket files are the only ways across: the gateway's, for model
 calls, and the console's, for the owner. In a cluster there is also one socket
 file per peer, and one the node listens on, which only the link uses. The gateway's state directory
 (`~/.molt` by default) holds the key, the budget counters and the usage log,
@@ -294,7 +312,7 @@ of self-made commits, with each conversation's loop running on the machine
 that suits it. The nodes are joined by Erlang's own distribution, so a process
 on one node can call or message a process on another as if it were local.
 
-What is built is the kernel's part: getting that traffic across the sandbox
+The kernel's part is getting that traffic across the sandbox
 boundary without giving the node a network.
 
 ```
@@ -457,16 +475,18 @@ can do.
 
 - **Taint is a property of the log.** A log is tainted once it holds any event
   from an untrusted source.
-- **Tainted loops lose main-node eval.** Built now: a tainted loop's eval
-  requests are refused. Later they get a sandboxed peer with no network.
-- **Promotion needs an untainted loop.** Self-modification makes injection worse
-  than in an ordinary agent, because a planted change that is promoted becomes
-  permanent. This follows from the previous rule: only main-node eval can reach
+- **Tainted loops lose main-node eval.** A tainted loop's eval requests are
+  refused. A tainted loop therefore cannot run code at all; giving it a
+  separate sandbox to run code in is not built.
+- **Promotion needs an untainted loop.** Changing its own code makes injection
+  worse than in an ordinary agent, because a planted change that is promoted
+  becomes permanent. This follows from the previous rule: only main-node eval can reach
   the promoter.
 - **Secrets live outside the node.** Built: the gateway holds the API key and
   adds it to outgoing requests, and on Linux the sandbox leaves the node able
-  to reach nothing but the gateway. The gateway also owns the budget. Planned:
-  the same gateway receives inbound webhooks, verifies them and stamps `source`.
+  to reach nothing but the gateway. The gateway also owns the budget. Events
+  from outside (webhooks and the like) would have to arrive the same way: through
+  code outside the node that verifies them and stamps `source`.
 - **Tainted-to-trusted crossings are narrow.** Free text passed to a trusted loop
   carries the injection with it. Results cross as fixed-shape data or through
   human approval. This is the least settled part of the design.
@@ -479,9 +499,9 @@ can do.
 ## Dependencies
 
 A curated set is fixed from the start; adding or upgrading one is a kernel
-change. The embryo has none: HTTP is `:httpc`, JSON is the built-in `JSON`
-module, tests are ExUnit. Phoenix LiveView and Bandit are the planned additions
-for the web interface, vendored so builds need no network.
+change. molt has none: HTTP is `:httpc`, JSON is the built-in `JSON` module,
+tests are ExUnit. Any that are added later are vendored, so builds need no
+network.
 
 Elixir 1.18 or later is required. Protocol consolidation is off so new protocol
 implementations can be hot-loaded.
@@ -515,6 +535,19 @@ recording the reason next to each addition.
 
 Of the sandbox and gateway:
 
+- **The link's outside half connects to a socket file the node controls.** In a
+  cluster, a connection from a peer is handed to `$MOLT_DATA/link/in.sock`. The
+  outside half checks that this is a socket before connecting, but the node owns
+  the directory and can swap a symbolic link in between the check and the
+  connect. The outside half runs as the owner with no sandbox, so a peer could
+  then reach any socket the owner can (a session bus, a Docker socket). Do not
+  run a cluster until this is fixed: the outside half should accept connections
+  that the inside half makes to a socket in a directory only the outside can
+  write, instead of connecting into the node's directory.
+- **Results of provider-run tools do not taint a log.** If the owner allows one
+  (`MOLT_GATEWAY_TOOLS`, such as `web_search`), its results arrive inside the
+  model's reply, whose source is `model`, which is trusted. `Molt.Trust` has to
+  count them as untrusted before any such tool is allowed.
 - **The cluster's body half is tested on one machine only.** The tests use real
   nodes on the loopback, each with its own checkout. A promotion check on a peer
   takes as long as a promotion does, and the promoting node waits for the
@@ -560,8 +593,10 @@ Of the body:
   budget is the real one.
 - The trust gate is enforced by `Molt.Loop`, which a trusted loop could change.
   It holds against tainted loops because they have no eval at all.
-- Eval results are labelled trusted. Once eval can fetch outside content, those
-  results need source labels too.
+- Eval results are labelled trusted. Eval cannot fetch outside content today, but
+  it can read any file in the sandbox, so anything that lets untrusted content
+  be written to a file (a tainted loop that can run code, a download) needs the
+  file labelled too, or the label is lost on the way through.
 - Compaction (see above) estimates sizes from characters (4 per token), does not count
   the system prompt or tool definition in the keep budget, and cannot shrink a single
   message that is larger than the window.
@@ -581,21 +616,34 @@ Of the body:
 - The view puts events in the order the model experienced them, using `seen`,
   not in log order. Anything that reads a log for display should do the same.
 
-## Build order
+## What molt is expected to improve itself
 
-1. **The embryo: log, loop, eval, console, promoter, watchdog.** Done.
-2. **The sandbox and the gateway, with keys moved out of the node.** Done for
-   Linux. A macOS sandbox is still to do.
-3. The agent builds its own LiveView interface as a second reader of the log.
-   This is the first real test of self-modification.
-4. Taint enforcement beyond the simple gate: sandboxed eval for tainted loops,
-   and the rules for crossing back.
-5. External sources such as Slack. Only after step 4.
-6. A cluster of nodes. The kernel's half (the link) is done. The body's half
-   (knowing and reconnecting peers, loops on different nodes talking,
-   promotions that reach every node) is built and tested with real nodes on
-   one machine; it has not been run across real sandboxes and machines.
+The body is meant to be developed mostly by molt itself, with the owner
+deciding what to work on and reading what was promoted. That is how the
+console's line handling, cut-off replies, faster promotions, the cluster's body
+and console conversations were built. These are the kinds of change it should
+be able to make on its own, without a change to the kernel:
 
-Questions the running system will answer better than more design: how big the
-kernel really needs to be, how often promotions conflict, and how annoying the
-taint rules are day to day.
+- **Fixing its own bugs** from what its logs show: a failed turn, a refused
+  request, a slow promotion.
+- **New tools** as ordinary modules it finds by reflection: helpers to search
+  and read its logs, edit files in a worktree, summarise a diff, watch a
+  long-running command.
+- **Its own context handling**: better compaction summaries, smaller views of
+  long eval output, better size estimates.
+- **The console**: new commands and better views of conversations and notices.
+- **Its prompt**, from failures seen in the logs, recording the reason next to
+  each addition.
+- **Its tests**, and how long they take, since every promotion runs them.
+- **Scheduled work**: timers and periodic jobs written as events in a log, so
+  they survive a restart like everything else.
+- **Scratch space per conversation** under `data/`, cleaned up when the
+  conversation is done, instead of one shared `/tmp`.
+- **Finer taint rules** in `Molt.Trust`, for example counting each kind of
+  provider-run tool as trusted or not, where a kind not listed taints.
+
+Some changes need the owner, because they move the boundary: a dependency, a
+new way in or out of the sandbox (a web interface, a webhook, access to files
+outside the checkout), a wider gateway policy, or any change to `kernel/`. molt
+can write and test such a change in a worktree, but the promoter refuses it, and
+the owner applies it by hand after reading it.

@@ -1,7 +1,8 @@
 # molt
 
-An agent harness that can modify its own source while it runs, built on Elixir
-and the BEAM. See [DESIGN.md](DESIGN.md) for the reasoning.
+A contained personal agent, built on Elixir and the BEAM, that can improve its
+own body through a tested promotion path. See [DESIGN.md](DESIGN.md) for the
+reasoning.
 
 It has one tool (eval), one interface (a plain-text console) and no
 dependencies. Around it sits a small kernel the agent cannot change: a gateway
