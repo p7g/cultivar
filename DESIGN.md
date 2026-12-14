@@ -284,8 +284,7 @@ boundary without giving the node a network.
   node  -> 127.0.0.2:9100
            link (inside) -> peer-vps.sock
                             link (outside) --- TCP ---> link (outside)
-                                                        -> in.sock
-                                                           link (inside) -> 127.0.0.1:9100  node
+                                                        in.sock <- link (inside) -> 127.0.0.1:9100  node
 ```
 
 - The node only ever talks to its own loopback. Each peer is a loopback
@@ -295,6 +294,12 @@ boundary without giving the node a network.
   addresses to socket files. The outside half is the only part with a network:
   it connects out only to the addresses in the owner's peer list
   (`MOLT_CLUSTER_PEERS`), and accepts connections only from those hosts.
+- The outside half runs as the owner with no sandbox, so it never connects to a
+  path the node can change: the node could put a symbolic link there, to any
+  socket the owner can reach. Its socket files are in its own directory
+  (`~/.molt/run`, read-only inside). Connections into the node are opened by the
+  inside half, which keeps a few open to `in.sock`; the outside half pairs each
+  connection from a peer with one of them.
 - The link is a pipe, not a filter. It decides where connections may go and
   does not look at what is said over them. (The gateway is the other kind: it
   reads every request.)

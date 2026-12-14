@@ -82,7 +82,7 @@ defmodule Molt.ClusterTest do
       assert inside(a, ~s|:gen_tcp.connect({127, 0, 0, 1}, #{nodes["b"].port}, [], 1500)|) == "{:error, :econnrefused}"
       assert inside(a, ~s|:gen_tcp.connect({1, 1, 1, 1}, 443, [], 1500)|) =~ "{:error, "
       assert inside(a, ~s|Node.connect(:"molt@d.molt")|) == "false"
-      assert inside(a, ~s|Enum.sort(File.ls!("/run/molt"))|) == ~s|["peer-b.sock", "peer-c.sock"]|
+      assert inside(a, ~s|Enum.sort(File.ls!("/run/molt"))|) == ~s|["in.sock", "peer-b.sock", "peer-c.sock"]|
     end)
 
     step("the link takes connections only from the peers' hosts", fn ->
@@ -91,6 +91,29 @@ defmodule Molt.ClusterTest do
       :gen_tcp.send(stranger, "hello")
       assert :gen_tcp.recv(stranger, 0, 3_000) in [{:error, :closed}, {:error, :econnreset}]
       assert File.read!(Path.join(nodes["a"].state, "link.log")) =~ "refused a connection from 127.0.0.2"
+    end)
+
+    step("the link never connects to a path the node controls", fn ->
+      # The node points its own data/link at a directory holding a real socket called in.sock, which stands for any
+      # socket of the owner's (a session bus, Docker's). The link runs as the owner and must never connect to it. (An
+      # earlier link connected to data/link/in.sock after checking only that the last part of the path was a socket.)
+      bait_dir = Path.join(nodes["a"].dir, "bait")
+      File.mkdir_p!(bait_dir)
+      {:ok, bait} = :gen_tcp.listen(0, [:binary, active: false, ifaddr: {:local, Path.join(bait_dir, "in.sock")}])
+      link_dir = Path.join(nodes["a"].root, "data/link")
+      assert inside(a, ~s|File.rename!(#{inspect(link_dir)}, #{inspect(link_dir <> ".moved")}); File.ln_s!(#{inspect(bait_dir)}, #{inspect(link_dir)})|) == ":ok"
+
+      try do
+        # A connection from a peer's host. (New connections between nodes go through the same path in the steps
+        # that form the mesh and bring a peer back.)
+        {:ok, raw} = :gen_tcp.connect({127, 0, 0, 1}, nodes["a"].port, [:binary, active: false], 2_000)
+        :gen_tcp.send(raw, "not a node")
+        :gen_tcp.close(raw)
+        assert :gen_tcp.accept(bait, 2_000) == {:error, :timeout}
+      after
+        inside(a, ~s|File.rm!(#{inspect(link_dir)}); File.rename!(#{inspect(link_dir <> ".moved")}, #{inspect(link_dir)})|)
+        :gen_tcp.close(bait)
+      end
     end)
 
     step("the shared secret is in the node, and on no command line", fn ->
