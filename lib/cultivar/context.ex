@@ -1,4 +1,4 @@
-defmodule Molt.Context do
+defmodule Cultivar.Context do
   @moduledoc """
   Builds what the model sees from a log. The log is never rewritten; if the
   prompt needs to be shorter or different, this is the function to change.
@@ -6,7 +6,7 @@ defmodule Molt.Context do
   Events of type `queued` (follow-ups waiting for the turn to end) are never
   shown: the loop turns them into ordinary messages when it delivers them.
 
-  If the log holds a `compacted` event (see `Molt.Compact`), the view starts from
+  If the log holds a `compacted` event (see `Cultivar.Compact`), the view starts from
   the latest one: its summary, with the facts code worked out and a pointer to the
   full log, as the first user message, then every event after the one it covers,
   as usual. The view stays a function of the log alone, which the canary relies on.
@@ -21,7 +21,7 @@ defmodule Molt.Context do
   def cut_off_note, do: @cut_off_note
 
   @doc """
-  Returns the view of a log's events for `Molt.Model`.
+  Returns the view of a log's events for `Cultivar.Model`.
 
   `system` is the whole system prompt. `system_shared` is its leading part that
   is the same in every loop (everything except the "This loop" section), so a
@@ -53,7 +53,7 @@ defmodule Molt.Context do
   conversation. `priv/prompt.md` says how to find it.
   """
   def system_parts(log, events) do
-    root = Molt.Config.get(:root)
+    root = Cultivar.Config.get(:root)
 
     shared =
       join([
@@ -62,8 +62,8 @@ defmodule Molt.Context do
       ])
 
     specific =
-      "# This loop\n\n- log: #{log}\n- tainted: #{Molt.Trust.tainted?(events)}" <>
-        if(Molt.Trust.tainted?(events), do: " (eval is disabled for this loop)", else: "")
+      "# This loop\n\n- log: #{log}\n- tainted: #{Cultivar.Trust.tainted?(events)}" <>
+        if(Cultivar.Trust.tainted?(events), do: " (eval is disabled for this loop)", else: "")
 
     {shared, specific}
   end
@@ -95,7 +95,7 @@ defmodule Molt.Context do
 
   @doc "The system's own modules, read from the compiled files on disk."
   def modules do
-    Path.join(:code.lib_dir(:molt), "ebin/Elixir.Molt*.beam")
+    Path.join(:code.lib_dir(:cultivar), "ebin/Elixir.Cultivar*.beam")
     |> Path.wildcard()
     |> Enum.map(&(&1 |> Path.basename(".beam") |> String.to_atom()))
     |> Enum.sort()
@@ -125,7 +125,7 @@ defmodule Molt.Context do
         # A reply made before the compaction was made under a different prefix (the whole conversation, not
         # the summary), so the API will not accept its reasoning blocks any more: they are marked, and the
         # backend leaves them out. So are those made after it by code that did not record `reasoning_ok` (see
-        # `Molt.Model.Anthropic`): they went through the drop-all-reasoning fallback, so their reasoning is bound to
+        # `Cultivar.Model.Anthropic`): they went through the drop-all-reasoning fallback, so their reasoning is bound to
         # a request that had none. Replies made after it under a request sent as built keep theirs.
         at = events |> Enum.find_index(&(&1["id"] == compacted["id"]))
         [summary_message(compacted) | Enum.flat_map(kept, fn {event, i} -> event |> event_messages(results) |> Enum.map(&mark_stale(&1, i < at or event["extra"]["reasoning_ok"] != true)) end)]
@@ -183,7 +183,7 @@ defmodule Molt.Context do
       "[Facts worked out by code from the #{facts["events"] || "?"} events covered (not part of your summary): " <>
         "#{facts["messages"] || 0} messages received, #{facts["replies"] || 0} replies, #{facts["evals"] || 0} evals run" <>
         files_fact(facts["files"]) <> commits_fact(facts["commits"]) <> ".]",
-      "[The full history is still in the log, which is never rewritten. Read it with eval: `Molt.Log.read(log)` " <>
+      "[The full history is still in the log, which is never rewritten. Read it with eval: `Cultivar.Log.read(log)` " <>
         "(the log id is in the system prompt) returns every event; the last one the summary covers has id #{body["covers"]}.]"
     ]
 
@@ -209,7 +209,7 @@ defmodule Molt.Context do
 
     # A reply cut off at the output limit is followed, where a user message would go, by a note that says so
     # (nothing in it was run; its evals were answered with failed results). Derived from the log alone.
-    note = if Molt.Model.truncated?(reply.extra), do: [user(@cut_off_note)], else: []
+    note = if Cultivar.Model.truncated?(reply.extra), do: [user(@cut_off_note)], else: []
 
     [reply | for(eval <- evals, do: result(eval["id"], results[eval["id"]]))] ++ note
   end
@@ -218,18 +218,18 @@ defmodule Molt.Context do
   defp message(%{"type" => "cancel"}, _), do: []
   # Compaction bookkeeping: the summary is rendered by `messages/1` from the latest `compacted` event.
   defp message(%{"type" => type}, _) when type in ["compacted", "compact_request", "compact_skipped"], do: []
-  # A follow-up is shown only once it has been delivered, as an ordinary message (see `Molt.Loop`).
+  # A follow-up is shown only once it has been delivered, as an ordinary message (see `Cultivar.Loop`).
   defp message(%{"type" => "queued"}, _), do: []
   defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
   defp message(%{"type" => "message", "source" => source, "body" => body} = event, _) when is_binary(source) do
-    if Molt.Trust.remote?(source),
+    if Cultivar.Trust.remote?(source),
       do: [user(remote_header(source, event["extra"]) <> "\n" <> text(body))],
       else: [user("[message from #{source}]\n#{text(body)}")]
   end
 
   defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]
   defp message(%{"type" => "code_changed", "body" => body}, _), do: [user(code_changed(body))]
-  # What the cluster did about a promotion on another node or this one (see `Molt.Cluster.Sync`). It never wakes a loop.
+  # What the cluster did about a promotion on another node or this one (see `Cultivar.Cluster.Sync`). It never wakes a loop.
   defp message(%{"type" => "peer_promotion", "body" => %{"text" => text}}, _), do: [user("[the cluster: " <> text <> "]")]
   defp message(%{"type" => "cancelled"}, _), do: [user("[the previous turn was cancelled]")]
   defp message(%{"type" => "error", "body" => body}, _), do: [user("[the previous turn ended with an error: #{body["reason"]}]")]
@@ -237,7 +237,7 @@ defmodule Molt.Context do
   defp message(_, _), do: []
 
   # The header of a message from a log on another node: who is speaking, and whether that log is tainted. Starts "[message from ",
-  # like the other headers. Built from `extra["from"]` (written by `Molt.Cluster`), or from the source label if that is missing.
+  # like the other headers. Built from `extra["from"]` (written by `Cultivar.Cluster`), or from the source label if that is missing.
   defp remote_header(source, extra) do
     case extra do
       %{"from" => %{"node" => node} = from} ->
@@ -266,7 +266,7 @@ defmodule Molt.Context do
   end
 
   defp map_hint(files) do
-    if Enum.any?(files, &String.starts_with?(&1, "lib/")), do: "Modules may have changed: see `Molt.Context.system_map/0`."
+    if Enum.any?(files, &String.starts_with?(&1, "lib/")), do: "Modules may have changed: see `Cultivar.Context.system_map/0`."
   end
 
   defp result(id, nil), do: %{role: "result", id: id, ok: false, text: "This eval was interrupted before it finished. Its effects are unknown."}

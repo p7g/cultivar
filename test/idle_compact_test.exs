@@ -1,5 +1,5 @@
-defmodule Molt.IdleCompactTest do
-  # Idle compaction (see `Molt.Loop`): a quiet loop compacts shortly before the prompt cache expires.
+defmodule Cultivar.IdleCompactTest do
+  # Idle compaction (see `Cultivar.Loop`): a quiet loop compacts shortly before the prompt cache expires.
   # Lifetimes are injected as a few hundred milliseconds through settings.
   use ExUnit.Case
 
@@ -18,7 +18,7 @@ defmodule Molt.IdleCompactTest do
   end
 
   defp with_settings(settings, fun), do: Enum.reduce(settings, fun, fn {k, v}, inner -> fn -> T.with_env(k, v, inner) end end).()
-  defp compactions(log), do: Enum.filter(Molt.Log.read(log), &(&1["type"] in ["compacted", "compact_skipped"]))
+  defp compactions(log), do: Enum.filter(Cultivar.Log.read(log), &(&1["type"] in ["compacted", "compact_skipped"]))
 
   test "fires when the loop is idle and the last size is above the floor" do
     with_settings(fast(), fn ->
@@ -28,7 +28,7 @@ defmodule Molt.IdleCompactTest do
       assert %{"body" => %{"trigger" => "idle"}, "extra" => %{"context_size_before" => size}} = Enum.find(events, &(&1["type"] == "compacted"))
       assert size > 100
       # It is derived from the log and nothing is left outstanding; the next turn starts from the summary.
-      assert [%{text: "[The earlier part" <> _} | _] = Molt.Context.build(log, events).messages
+      assert [%{text: "[The earlier part" <> _} | _] = Cultivar.Context.build(log, events).messages
       assert length(compactions(log)) == 1
       Process.sleep(300)
       # The size is not reported again until a new call, so it does not repeat.
@@ -44,7 +44,7 @@ defmodule Molt.IdleCompactTest do
       events = T.await(log, &(Enum.find(&1, fn e -> e["type"] == "assistant" end) && &1))
       %{"extra" => %{"call_started_ms" => started}} = Enum.find(events, &(&1["type"] == "assistant"))
       assert started >= before and started <= System.os_time(:millisecond)
-      assert %{started_ms: ^started, size: size} = Molt.Compact.last_call(events)
+      assert %{started_ms: ^started, size: size} = Cultivar.Compact.last_call(events)
       assert size > 100
     end)
   end
@@ -76,10 +76,10 @@ defmodule Molt.IdleCompactTest do
       T.await(log, &(length(T.texts(&1)) == 1))
       # The timer is set for 150 ms after that call. This turn starts at once and its eval is held open past it.
       key = T.hold_key()
-      T.message(log, ~s|eval: Molt.Model.Fake.await_release("#{key}")|)
+      T.message(log, ~s|eval: Cultivar.Model.Fake.await_release("#{key}")|)
       T.await_held(key)
       Process.sleep(250)
-      events = Molt.Log.read(log)
+      events = Cultivar.Log.read(log)
       refute Enum.any?(events, &(&1["type"] == "eval_result")), "the eval should still be running"
       assert compactions(log) == []
       T.release(key)
@@ -90,16 +90,16 @@ defmodule Molt.IdleCompactTest do
   # A loop that starts later (after a restart, say) rebuilds the timer from the log alone.
   defp log_with_call(started_ms) do
     log = T.log()
-    {:ok, m} = Molt.Log.append(Molt.Event.new(log, "console", "message", %{"text" => "hello " <> big(400)}))
+    {:ok, m} = Cultivar.Log.append(Cultivar.Event.new(log, "console", "message", %{"text" => "hello " <> big(400)}))
     extra = %{"usage" => %{"input_tokens" => 5_000, "output_tokens" => 5}, "call_started_ms" => started_ms}
-    {:ok, _} = Molt.Log.append(Molt.Event.new(log, "model", "assistant", %{"text" => "hi", "evals" => [], "seen" => m["id"]}, %{"extra" => extra}))
+    {:ok, _} = Cultivar.Log.append(Cultivar.Event.new(log, "model", "assistant", %{"text" => "hi", "evals" => [], "seen" => m["id"]}, %{"extra" => extra}))
     log
   end
 
   test "a restarted loop does not compact for a call whose cache has already run out" do
     with_settings(fast(), fn ->
       log = log_with_call(System.os_time(:millisecond) - 10_000)
-      {:ok, _} = Molt.Router.ensure_loop(log)
+      {:ok, _} = Cultivar.Router.ensure_loop(log)
       Process.sleep(250)
       assert compactions(log) == []
     end)
@@ -108,7 +108,7 @@ defmodule Molt.IdleCompactTest do
   test "a restarted loop sets the timer again for a call whose cache is still good" do
     with_settings(fast(), fn ->
       log = log_with_call(System.os_time(:millisecond) - 300)
-      {:ok, _} = Molt.Router.ensure_loop(log)
+      {:ok, _} = Cultivar.Router.ensure_loop(log)
       events = T.await(log, fn events -> Enum.find(events, &(&1["type"] == "compacted")) && events end, 2_000)
       assert %{"body" => %{"trigger" => "idle"}} = Enum.find(events, &(&1["type"] == "compacted"))
     end)
@@ -119,7 +119,7 @@ defmodule Molt.IdleCompactTest do
       log = T.log()
       T.message(log, "first " <> big(2_000))
       T.await(log, &(length(T.texts(&1)) == 1))
-      {:ok, _} = Molt.Log.append(Molt.Event.new(log, "console", "queued", %{"text" => "later"}))
+      {:ok, _} = Cultivar.Log.append(Cultivar.Event.new(log, "console", "queued", %{"text" => "later"}))
       # The queued follow-up is delivered at once by an idle loop; its turn answers it.
       T.await(log, &("echo: later" in T.texts(&1)))
     end)
@@ -128,21 +128,21 @@ defmodule Molt.IdleCompactTest do
   describe "settings" do
     test "the lifetime is 5m by default and idle compaction is then off" do
       T.with_env(:cache_ttl, nil, fn ->
-        Application.delete_env(:molt, :cache_ttl)
-        assert Molt.Config.get(:cache_ttl) == "5m"
-        assert Molt.Config.get(:cache_ttl_ms) == 300_000
-        refute Molt.Config.get(:idle_compact)
+        Application.delete_env(:cultivar, :cache_ttl)
+        assert Cultivar.Config.get(:cache_ttl) == "5m"
+        assert Cultivar.Config.get(:cache_ttl_ms) == 300_000
+        refute Cultivar.Config.get(:idle_compact)
       end)
     end
 
     test "with 1h it is on, except for the openai backend, and the floor and margin have defaults" do
       T.with_env(:cache_ttl, "1h", fn ->
-        Application.delete_env(:molt, :idle_compact)
-        assert Molt.Config.get(:cache_ttl_ms) == 3_600_000
-        assert Molt.Config.get(:idle_compact)
-        T.with_env(:backend, "openai", fn -> refute Molt.Config.get(:idle_compact) end)
-        assert Molt.Config.get(:idle_compact_floor_tokens) == 30_000
-        assert Molt.Config.get(:idle_compact_margin_ms) == 120_000
+        Application.delete_env(:cultivar, :idle_compact)
+        assert Cultivar.Config.get(:cache_ttl_ms) == 3_600_000
+        assert Cultivar.Config.get(:idle_compact)
+        T.with_env(:backend, "openai", fn -> refute Cultivar.Config.get(:idle_compact) end)
+        assert Cultivar.Config.get(:idle_compact_floor_tokens) == 30_000
+        assert Cultivar.Config.get(:idle_compact_margin_ms) == 120_000
       end)
     end
   end
@@ -152,12 +152,12 @@ defmodule Molt.IdleCompactTest do
 
     test "every breakpoint carries ttl 1h, and there are as many as with the default" do
       count = fn wire, pattern -> length(Regex.scan(pattern, JSON.encode!(wire))) end
-      plain = Molt.Model.Anthropic.to_wire(@view)
+      plain = Cultivar.Model.Anthropic.to_wire(@view)
       assert count.(plain, ~r/"cache_control":\{"type":"ephemeral"\}/) == 2
       refute JSON.encode!(plain) =~ "ttl"
 
       T.with_env(:cache_ttl, "1h", fn ->
-        wire = Molt.Model.Anthropic.to_wire(@view)
+        wire = Cultivar.Model.Anthropic.to_wire(@view)
         assert count.(wire, ~r/"cache_control":\{"(ttl":"1h","type":"ephemeral|type":"ephemeral","ttl":"1h)"\}/) == 2
         assert count.(wire, ~r/"cache_control"/) == 2
         assert [%{"cache_control" => %{"type" => "ephemeral", "ttl" => "1h"}}, %{"text" => "loop part"}] = wire["system"]

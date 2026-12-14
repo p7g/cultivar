@@ -1,10 +1,10 @@
-defmodule Molt.MixProject do
+defmodule Cultivar.MixProject do
   use Mix.Project
 
   # Kernel file. The promoter refuses changes to it.
   def project do
     [
-      app: :molt,
+      app: :cultivar,
       version: "0.1.0",
       elixir: "~> 1.18",
       start_permanent: false,
@@ -19,7 +19,7 @@ defmodule Molt.MixProject do
   def application do
     [
       extra_applications: [:logger, :inets, :ssl, :public_key, :crypto],
-      mod: {Molt.Application, []}
+      mod: {Cultivar.Application, []}
     ]
   end
 end

@@ -1,4 +1,4 @@
-defmodule Molt.Event do
+defmodule Cultivar.Event do
   @moduledoc """
   The event envelope. Everything the system knows is one of these in a log.
 
@@ -36,7 +36,7 @@ defmodule Molt.Event do
 
   @doc """
   True for event types that give a loop something to respond to. Nothing in the `notices` log does: those are notes
-  for the owner (see `Molt.Notices`), and a model call for each one is a cost nobody wanted.
+  for the owner (see `Cultivar.Notices`), and a model call for each one is a cost nobody wanted.
   """
   def wake?(%{"log" => "notices"}), do: false
   def wake?(%{"type" => type}), do: type in ["message", "event"]

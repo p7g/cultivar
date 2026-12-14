@@ -1,4 +1,4 @@
-defmodule Molt.Console do
+defmodule Cultivar.Console do
   @moduledoc """
   A plain-text console: the first interface, and the one to fall back on.
 
@@ -7,7 +7,7 @@ defmodule Molt.Console do
   is not 0 (connect with `nc 127.0.0.1 4040`). The socket file is the safer of
   the two: only the user who owns it can connect.
 
-  Each connection has one conversation attached at a time (see `Molt.Conversations`). A new connection starts a
+  Each connection has one conversation attached at a time (see `Cultivar.Conversations`). A new connection starts a
   **new** conversation: it gets no log, and so no id, until you send the first message (the id is then
   `YYYYMMDD-HHMMSS-xxxxxxxx`). Each line you send is a message in the attached conversation's log, which the running turn
   picks up at its next model call. Everything that happens in that log is printed back, to every connection attached
@@ -20,10 +20,10 @@ defmodule Molt.Console do
       afresh. After attaching, the last few events are shown, each line starting `| `.
     * `/later <text>` queues the text as a follow-up: held until the current turn has finished, then delivered as a
       message. `/cancel` stops the running turn and discards the follow-ups queued before it. `/compact [focus]` asks
-      for the context to be compacted (see `Molt.Compact`). These act on the attached conversation.
+      for the context to be compacted (see `Cultivar.Compact`). These act on the attached conversation.
     * `/notices` lists recent notices; `/nodes` shows the cluster.
 
-  Notes for the owner that belong to no conversation are in the `notices` log (see `Molt.Notices`). Unseen ones are
+  Notes for the owner that belong to no conversation are in the `notices` log (see `Cultivar.Notices`). Unseen ones are
   shown when a connection opens, and new ones as they arrive. The source of what you type is `console` in every
   conversation, so the trust it carries does not change. The old fixed log `console` is just one more conversation.
   """
@@ -38,8 +38,8 @@ defmodule Molt.Console do
   the lines a connected console would have shown. For scripts and tests.
   """
   def say(text, timeout \\ 600_000, log \\ @log) do
-    Molt.Log.subscribe(log)
-    {:ok, sent} = Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "message", "body" => %{"text" => text}})
+    Cultivar.Log.subscribe(log)
+    {:ok, sent} = Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "message", "body" => %{"text" => text}})
     collect(log, sent["id"], [], System.monotonic_time(:millisecond) + timeout)
   end
 
@@ -50,7 +50,7 @@ defmodule Molt.Console do
 
         # The turn that answers this message is the first one to end having seen it.
         if event["type"] in ["assistant", "error", "cancelled"] and (event["body"]["evals"] || []) == [] and
-             not Molt.Model.truncated?(event["extra"] || %{}) and
+             not Cultivar.Model.truncated?(event["extra"] || %{}) and
              seen?(log, event["body"]["seen"], sent) do
           lines
         else
@@ -62,15 +62,15 @@ defmodule Molt.Console do
   end
 
   defp seen?(log, seen, sent) do
-    ids = Enum.map(Molt.Log.read(log), & &1["id"])
+    ids = Enum.map(Cultivar.Log.read(log), & &1["id"])
     Enum.find_index(ids, &(&1 == seen)) >= Enum.find_index(ids, &(&1 == sent))
   end
 
   @doc "How an event is shown on the console. Returns nil for events that are not shown."
   def render(%{"type" => "assistant", "body" => body} = event) do
     extra = event["extra"] || %{}
-    text = if (body["text"] || "") == "", do: [], else: ["molt> " <> indent(body["text"])]
-    cut = if Molt.Model.truncated?(extra), do: ["[reply cut off at the output limit]"], else: []
+    text = if (body["text"] || "") == "", do: [], else: ["cultivar> " <> indent(body["text"])]
+    cut = if Cultivar.Model.truncated?(extra), do: ["[reply cut off at the output limit]"], else: []
     text ++ for(eval <- body["evals"] || [], do: "[eval] " <> indent(eval["code"])) ++ cut
   end
 
@@ -110,13 +110,13 @@ defmodule Molt.Console do
     options = [:binary, packet: :raw, active: false]
 
     tcp =
-      case Molt.Config.get(:console_port) do
+      case Cultivar.Config.get(:console_port) do
         0 -> []
         port -> [:gen_tcp.listen(port, options ++ [reuseaddr: true, ip: {127, 0, 0, 1}])]
       end
 
     unix =
-      case Molt.Config.get(:console_socket) do
+      case Cultivar.Config.get(:console_socket) do
         nil ->
           []
 
@@ -149,7 +149,7 @@ defmodule Molt.Console do
   def handle_info({:accept, listener}, listeners) do
     case :gen_tcp.accept(listener, 200) do
       {:ok, socket} ->
-        {:ok, pid} = Task.Supervisor.start_child(Molt.Tasks, Molt.Console, :serve, [socket])
+        {:ok, pid} = Task.Supervisor.start_child(Cultivar.Tasks, Cultivar.Console, :serve, [socket])
         :gen_tcp.controlling_process(socket, pid)
         send(pid, :ready)
 
@@ -167,12 +167,12 @@ defmodule Molt.Console do
       :ready -> :ok
     end
 
-    Molt.Log.subscribe(Molt.Notices.log())
+    Cultivar.Log.subscribe(Cultivar.Notices.log())
     :inet.setopts(socket, active: true)
 
     :gen_tcp.send(
       socket,
-      "molt console. This is a new conversation: it starts when you send your first message. " <>
+      "cultivar console. This is a new conversation: it starts when you send your first message. " <>
         "/continue picks up the latest earlier one, /resume NAME another one (/logs lists them, /new starts afresh). " <>
         "Also: /later <text> queues a follow-up, /compact [focus] compacts the context, /cancel stops the current turn, " <>
         "/notices lists recent notices, /context shows the model's window and the compaction threshold, /nodes shows the cluster.\n"
@@ -187,7 +187,7 @@ defmodule Molt.Console do
 
   # Shows the notices nobody has been shown yet (the newest few, if there are many) and records that they were shown.
   defp show_unseen(socket) do
-    case Molt.Notices.unseen() do
+    case Cultivar.Notices.unseen() do
       [] ->
         :ok
 
@@ -195,7 +195,7 @@ defmodule Molt.Console do
         older = max(length(unseen) - @unseen_shown, 0)
         if older > 0, do: :gen_tcp.send(socket, "[notices] #{older} older unseen notices not shown; /notices lists the recent ones\n")
         for notice <- Enum.drop(unseen, older), line <- List.wrap(render(notice)), do: :gen_tcp.send(socket, line <> "\n")
-        Molt.Notices.mark_shown(unseen)
+        Cultivar.Notices.mark_shown(unseen)
     end
   end
 
@@ -253,7 +253,7 @@ defmodule Molt.Console do
         {detach(conn), {:info, "new conversation: it starts when you send your first message"}}
 
       "/continue" ->
-        case Molt.Conversations.latest() do
+        case Cultivar.Conversations.latest() do
           nil -> {conn, {:error, "no earlier conversation to continue"}}
           id -> attach(conn, id)
         end
@@ -262,19 +262,19 @@ defmodule Molt.Console do
         {conn, {:error, "usage: /resume NAME (an id, or the start of one; /logs lists them)"}}
 
       "/resume " <> name ->
-        case Molt.Conversations.resolve(name) do
+        case Cultivar.Conversations.resolve(name) do
           {:ok, id} -> attach(conn, id)
           {:error, text} -> {conn, {:error, text}}
         end
 
       "/logs" ->
-        {conn, {:info, Molt.Conversations.table()}}
+        {conn, {:info, Cultivar.Conversations.table()}}
 
       "/notices" ->
         {conn, {:info, notices_text()}}
 
       "/context" ->
-        {conn, {:info, Molt.Window.report(if(conn.log, do: Molt.Log.read(conn.log)))}}
+        {conn, {:info, Cultivar.Window.report(if(conn.log, do: Cultivar.Log.read(conn.log)))}}
 
       "/nodes" ->
         {conn, handle_line(line)}
@@ -294,19 +294,19 @@ defmodule Molt.Console do
 
   # A message with no conversation attached: start one (attached before the message is written, so its replies are seen).
   defp start(conn, line) do
-    conn = attach_log(conn, Molt.Conversations.new_id())
+    conn = attach_log(conn, Cultivar.Conversations.new_id())
     handle_line(line, conn.log, conn.token)
     conn
   end
 
   defp detach(conn) do
-    if conn.log, do: Molt.Log.unsubscribe(conn.log)
+    if conn.log, do: Cultivar.Log.unsubscribe(conn.log)
     %{conn | log: nil}
   end
 
   defp attach_log(conn, id) do
-    if conn.log && conn.log != id, do: Molt.Log.unsubscribe(conn.log)
-    Molt.Log.subscribe(id)
+    if conn.log && conn.log != id, do: Cultivar.Log.unsubscribe(conn.log)
+    Cultivar.Log.subscribe(id)
     %{conn | log: id}
   end
 
@@ -319,9 +319,9 @@ defmodule Molt.Console do
   that none can be mistaken for a reply).
   """
   def tail(id) do
-    events = Molt.Log.read(id)
-    summary = Molt.Conversations.summary(id, events)
-    running = if Molt.Loop.work?(events), do: " A turn is still running or waiting to run.", else: ""
+    events = Cultivar.Log.read(id)
+    summary = Cultivar.Conversations.summary(id, events)
+    running = if Cultivar.Loop.work?(events), do: " A turn is still running or waiting to run.", else: ""
     header = "attached to #{id}: #{summary.messages} messages, last active #{summary.last_at}.#{running}"
 
     lines =
@@ -342,12 +342,12 @@ defmodule Molt.Console do
   defp cut(text), do: text
 
   defp notices_text do
-    case Molt.Notices.recent(20) do
+    case Cultivar.Notices.recent(20) do
       [] ->
         "no notices"
 
       notices ->
-        Molt.Notices.mark_shown(notices)
+        Cultivar.Notices.mark_shown(notices)
         Enum.join(["recent notices, oldest first:" | for(n <- notices, do: "#{n["ts"]} #{render(n) || inspect(n["body"])}")], "\n")
     end
   end
@@ -360,7 +360,7 @@ defmodule Molt.Console do
     * `/cancel`    -> a `cancel` event
     * `/compact` or `/compact <focus>` -> a `compact_request` event: the loop compacts its context at the next safe point
     * `/later <text>` -> a `queued` event: a follow-up, delivered when the current turn has finished
-    * `/nodes`     -> `{:info, text}`: this node, its peers, which are connected and each one's commit (see `Molt.Cluster`)
+    * `/nodes`     -> `{:info, text}`: this node, its peers, which are connected and each one's commit (see `Cultivar.Cluster`)
     * a bare `/later` -> nothing is sent; returns `{:error, usage}`
     * anything else -> a `message` event. `conn` (a connection's token, or nil) is put in its `extra` so that
       other connections attached to the log can tell it is not theirs.
@@ -373,30 +373,30 @@ defmodule Molt.Console do
         :ok
 
       "/cancel" ->
-        Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
+        Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
         :ok
 
       "/compact" ->
-        Molt.Compact.request(log, nil)
+        Cultivar.Compact.request(log, nil)
         :ok
 
       "/compact " <> focus ->
-        Molt.Compact.request(log, String.trim(focus))
+        Cultivar.Compact.request(log, String.trim(focus))
         :ok
 
       "/nodes" ->
-        {:info, Molt.Cluster.report()}
+        {:info, Cultivar.Cluster.report()}
 
       "/later" ->
         {:error, "usage: /later <text>"}
 
       "/later " <> text ->
-        Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "queued", "body" => %{"text" => String.trim(text)}})
+        Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "queued", "body" => %{"text" => String.trim(text)}})
         :ok
 
       text ->
         extra = if conn, do: %{"conn" => conn}, else: %{}
-        Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "message", "body" => %{"text" => text}, "extra" => extra})
+        Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "message", "body" => %{"text" => text}, "extra" => extra})
         :ok
     end
   end
@@ -405,7 +405,7 @@ defmodule Molt.Console do
   # are attached to the `console` log, as they always were.
   @doc false
   def loop(socket, state) do
-    Molt.Log.subscribe(Molt.Notices.log())
+    Cultivar.Log.subscribe(Cultivar.Notices.log())
     loop(socket, state, %{log: "console", token: nil})
   end
 
@@ -427,20 +427,20 @@ defmodule Molt.Console do
             conn
           end)
 
-        Molt.Console.loop(socket, state, conn)
+        Cultivar.Console.loop(socket, state, conn)
 
       {:event, %{"log" => "notices"} = event} ->
         # Shown as it arrives, and recorded as shown (the marker is derived from the log, not kept here).
         if event["type"] != "notices_shown" do
           for line <- List.wrap(render(event)), do: :gen_tcp.send(socket, line <> "\n")
-          Molt.Notices.mark_shown([event])
+          Cultivar.Notices.mark_shown([event])
         end
 
-        Molt.Console.loop(socket, state, conn)
+        Cultivar.Console.loop(socket, state, conn)
 
       {:event, event} ->
         for line <- List.wrap(render_for(event, conn)), do: :gen_tcp.send(socket, line <> "\n")
-        Molt.Console.loop(socket, state, conn)
+        Cultivar.Console.loop(socket, state, conn)
 
       {:tcp_closed, ^socket} ->
         :ok

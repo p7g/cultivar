@@ -1,4 +1,4 @@
-defmodule Molt.Sh do
+defmodule Cultivar.Sh do
   @moduledoc "Runs an external command with a time limit and returns its combined output."
 
   @doc """
@@ -8,9 +8,9 @@ defmodule Molt.Sh do
   Options: `:cd`, `:env` (a list of `{name, value}`; a nil value unsets), `:timeout`.
   """
   def run(command, args, opts \\ []) do
-    timeout = opts[:timeout] || Molt.Config.get(:subprocess_timeout_ms)
+    timeout = opts[:timeout] || Cultivar.Config.get(:subprocess_timeout_ms)
     cmd_opts = [stderr_to_stdout: true] ++ Keyword.take(opts, [:cd, :env])
-    task = Task.Supervisor.async_nolink(Molt.Tasks, System, :cmd, [command, args, cmd_opts])
+    task = Task.Supervisor.async_nolink(Cultivar.Tasks, System, :cmd, [command, args, cmd_opts])
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result

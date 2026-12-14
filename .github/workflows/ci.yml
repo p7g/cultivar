@@ -61,8 +61,8 @@ jobs:
 
       - name: Git identity (for the tests that commit)
         run: |
-          git config --global user.name "molt-ci"
-          git config --global user.email "molt-ci@localhost"
+          git config --global user.name "cultivar-ci"
+          git config --global user.email "cultivar-ci@localhost"
           mkdir -p "$RUNNER_TEMP/ci-out"
 
       - name: Compile, warnings are errors
@@ -129,18 +129,18 @@ jobs:
             /home/*) ;;
             *) echo "::error::HOME is $HOME, expected it under /home; see this step's comment"; exit 1 ;;
           esac
-          scratch="$HOME/molt-tmp"
-          mkdir -p "$scratch" /tmp/molt-ci-home "$RUNNER_TEMP/ci-out"
+          scratch="$HOME/cultivar-tmp"
+          mkdir -p "$scratch" /tmp/cultivar-ci-home "$RUNNER_TEMP/ci-out"
           {
-            echo "MOLT_CI_TMP=$scratch"
+            echo "CULTIVAR_CI_TMP=$scratch"
             echo "TMPDIR=$scratch"
-            echo "HOME=/tmp/molt-ci-home"
+            echo "HOME=/tmp/cultivar-ci-home"
           } >> "$GITHUB_ENV"
 
       - name: Git identity (for the tests that commit)
         run: |
-          git config --global user.name "molt-ci"
-          git config --global user.email "molt-ci@localhost"
+          git config --global user.name "cultivar-ci"
+          git config --global user.email "cultivar-ci@localhost"
 
       - name: The sandbox works on this runner (not root, user namespaces allowed)
         run: |
@@ -189,11 +189,11 @@ jobs:
 
       - name: Git identity (for the tests that commit)
         run: |
-          git config --global user.name "molt-ci"
-          git config --global user.email "molt-ci@localhost"
+          git config --global user.name "cultivar-ci"
+          git config --global user.email "cultivar-ci@localhost"
           mkdir -p "$RUNNER_TEMP/ci-out"
 
-      # No bubblewrap here: the acceptance test runs the node with MOLT_SANDBOX=off.
+      # No bubblewrap here: the acceptance test runs the node with CULTIVAR_SANDBOX=off.
       - name: Test --only acceptance
         run: mix test --only acceptance 2>&1 | tee "$RUNNER_TEMP/ci-out/acceptance.txt"
 
@@ -245,18 +245,18 @@ jobs:
             /home/*) ;;
             *) echo "::error::HOME is $HOME, expected it under /home"; exit 1 ;;
           esac
-          scratch="$HOME/molt-tmp"
-          mkdir -p "$scratch" /tmp/molt-ci-home "$RUNNER_TEMP/ci-out"
+          scratch="$HOME/cultivar-tmp"
+          mkdir -p "$scratch" /tmp/cultivar-ci-home "$RUNNER_TEMP/ci-out"
           {
-            echo "MOLT_CI_TMP=$scratch"
+            echo "CULTIVAR_CI_TMP=$scratch"
             echo "TMPDIR=$scratch"
-            echo "HOME=/tmp/molt-ci-home"
+            echo "HOME=/tmp/cultivar-ci-home"
           } >> "$GITHUB_ENV"
 
       - name: Git identity (for the tests that commit)
         run: |
-          git config --global user.name "molt-ci"
-          git config --global user.email "molt-ci@localhost"
+          git config --global user.name "cultivar-ci"
+          git config --global user.email "cultivar-ci@localhost"
 
       - name: The sandbox works on this runner, and 127.0.0.2 is local
         run: |
@@ -271,7 +271,7 @@ jobs:
       - name: Test --only cluster
         env:
           # Leave the nodes' directories behind when the test ends, so the upload step can pick their logs up.
-          MOLT_TEST_KEEP: "1"
+          CULTIVAR_TEST_KEEP: "1"
         run: mix test --only cluster 2>&1 | tee "$RUNNER_TEMP/ci-out/cluster.txt"
 
       - name: Upload test output and the nodes' logs
@@ -286,11 +286,11 @@ jobs:
           # is nothing that could be in a log; the allow-list keeps it so if the tests change.
           path: |
             ${{ runner.temp }}/ci-out/*.txt
-            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/run.log
-            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/state/*.log
-            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/checkout/data/*.log
-            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/checkout/data/link/*.log
-            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/checkout/data/logs/*.jsonl
+            ${{ env.CULTIVAR_CI_TMP }}/cultivar-cluster-*/*/run.log
+            ${{ env.CULTIVAR_CI_TMP }}/cultivar-cluster-*/*/state/*.log
+            ${{ env.CULTIVAR_CI_TMP }}/cultivar-cluster-*/*/checkout/data/*.log
+            ${{ env.CULTIVAR_CI_TMP }}/cultivar-cluster-*/*/checkout/data/link/*.log
+            ${{ env.CULTIVAR_CI_TMP }}/cultivar-cluster-*/*/checkout/data/logs/*.jsonl
             !**/cookie
             !**/*key*
           retention-days: 5

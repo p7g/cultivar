@@ -1,11 +1,11 @@
-defmodule Molt.Promoter do
+defmodule Cultivar.Promoter do
   @moduledoc """
   The only path by which the system's source changes.
 
-      {:ok, w} = Molt.Promoter.checkout()      # a private copy of the source
+      {:ok, w} = Cultivar.Promoter.checkout()      # a private copy of the source
       # ... edit files under w.path ...
-      Molt.Promoter.test(w.path)               # run the tests in a fresh VM
-      Molt.Promoter.promote(w.path, "summary") # check it, then switch to it
+      Cultivar.Promoter.test(w.path)               # run the tests in a fresh VM
+      Cultivar.Promoter.promote(w.path, "summary") # check it, then switch to it
 
   Preparing a change takes no lock, so loops never wait on each other while a
   model thinks. Promotion itself runs in this one process, one at a time.
@@ -13,7 +13,7 @@ defmodule Molt.Promoter do
   A change is refused, with nothing loaded, if it is not based on the current
   HEAD, if it touches the kernel, if it fails the frozen smoke test or the test
   suite, or if the canary fails: a fresh VM on the new code that makes the
-  promoting conversation's next model call (see `Molt.Canary`).
+  promoting conversation's next model call (see `Cultivar.Canary`).
 
   From inside a turn, `promote/2` behaves like `exec`. On failure it returns
   `{:error, reason}` and the eval carries on. On success it does not return:
@@ -34,12 +34,12 @@ defmodule Molt.Promoter do
 
   @doc "Creates a worktree on a new branch from HEAD. Returns `{:ok, %{path: _, branch: _, base: _}}`."
   def checkout do
-    root = Molt.Config.get(:root)
-    branch = "change-" <> Molt.Event.new_id()
-    path = Path.join([Molt.Config.get(:data_dir), "worktrees", branch])
+    root = Cultivar.Config.get(:root)
+    branch = "change-" <> Cultivar.Event.new_id()
+    path = Path.join([Cultivar.Config.get(:data_dir), "worktrees", branch])
 
-    with {:ok, base} <- Molt.Sh.git(root, ["rev-parse", "HEAD"]),
-         {:ok, _} <- Molt.Sh.git(root, ["worktree", "add", "-q", "-b", branch, path, base]) do
+    with {:ok, base} <- Cultivar.Sh.git(root, ["rev-parse", "HEAD"]),
+         {:ok, _} <- Cultivar.Sh.git(root, ["worktree", "add", "-q", "-b", branch, path, base]) do
       {:ok, %{path: path, branch: branch, base: base}}
     end
   end
@@ -59,20 +59,20 @@ defmodule Molt.Promoter do
   `{:error, reason}`. On failure the worktree is kept so it can be fixed.
   """
   def promote(path, summary) when is_binary(path) and is_binary(summary) do
-    # Set by `Molt.Eval` when this is running inside a turn's eval.
-    turn = Process.get(:molt_turn)
+    # Set by `Cultivar.Eval` when this is running inside a turn's eval.
+    turn = Process.get(:cultivar_turn)
 
     # In a cluster, one promotion at a time across the nodes: the lock is taken here, before the promoter process is
     # asked, so that a node waiting for the lock can still take a commit offered by a peer (`adopt/2`).
-    case Molt.Cluster.Sync.lock() do
+    case Cultivar.Cluster.Sync.lock() do
       {:error, :lock_timeout} ->
-        {:error, {:cluster_lock, "another node's promotion held the cluster lock for #{div(Molt.Config.get(:cluster_lock_ms), 1000)}s. Nothing changed; try again later."}}
+        {:error, {:cluster_lock, "another node's promotion held the cluster lock for #{div(Cultivar.Config.get(:cluster_lock_ms), 1000)}s. Nothing changed; try again later."}}
 
       {:ok, holder} ->
         # The promoter process takes the lock over (see handle_call/3) and passes it on to the offer, so that a
         # caller that ends half-way (an eval cancelled or out of time) neither leaves the lock held nor loses the offer.
         case GenServer.call(__MODULE__, {:promote, Path.expand(path), summary, turn, holder}, :infinity) do
-          {:exec, commit} -> exit({:molt_exec, commit})
+          {:exec, commit} -> exit({:cultivar_exec, commit})
           result -> result
         end
     end
@@ -80,13 +80,13 @@ defmodule Molt.Promoter do
 
   # The promotion is done. The peers are offered the commit in the background, under the same lock.
   defp offer(commit, turn, holder) do
-    Molt.Cluster.Sync.offer(commit, (turn && turn.log) || Molt.Notices.log(), holder)
+    Cultivar.Cluster.Sync.offer(commit, (turn && turn.log) || Cultivar.Notices.log(), holder)
   catch
-    _, _ -> Molt.Cluster.Sync.release(holder)
+    _, _ -> Cultivar.Cluster.Sync.release(holder)
   end
 
   @doc """
-  Takes a commit another node has promoted, carried in a git bundle file (see `Molt.Cluster.Sync`). It is checked here as a
+  Takes a commit another node has promoted, carried in a git bundle file (see `Cultivar.Cluster.Sync`). It is checked here as a
   promotion is: a descendant of what this node runs, the kernel untouched, the frozen smoke test and the unit tests in a
   fresh VM. Then it is fast-forwarded to, loaded and health-checked (rolled back if that fails), and tagged `last-good`.
   Returns `{:ok, :took}`, `{:ok, :already}` (this node has it or is ahead) or `{:error, reason}`; on an error the old code
@@ -102,7 +102,7 @@ defmodule Molt.Promoter do
   Called when a turn ends in an error. If that happens soon after a promotion
   made from another conversation, that conversation is told, once per failing
   conversation and commit, so whoever made the change can fix or revert it.
-  A `turn_failed` notice (see `Molt.Notices`) is written for the owner as well, whether or not a conversation made the
+  A `turn_failed` notice (see `Cultivar.Notices`) is written for the owner as well, whether or not a conversation made the
   change: a promotion adopted from a peer, or made outside a conversation, has no one to tell otherwise.
   """
   def report_failure(log, reason) do
@@ -115,7 +115,7 @@ defmodule Molt.Promoter do
 
       # The conversation that promoted is told, so that it can fix or revert its change (a model turn, as intended).
       if is_binary(owner) do
-        Molt.Router.deliver(%{
+        Cultivar.Router.deliver(%{
           "log" => owner,
           "source" => "promoter",
           "type" => "message",
@@ -131,7 +131,7 @@ defmodule Molt.Promoter do
       # from a turn, this is the only report.
       by = if is_binary(owner), do: "made from conversation #{owner}", else: "made outside a conversation"
 
-      Molt.Notices.add(
+      Cultivar.Notices.add(
         "turn_failed",
         "A turn in conversation #{log} failed #{minutes} min after the promotion #{String.slice(commit, 0, 12)} (#{promotion["summary"]}, #{by}). The error was: #{reason}",
         %{"log" => log, "commit" => commit},
@@ -144,14 +144,14 @@ defmodule Molt.Promoter do
     _, _ -> :ok
   end
 
-  defp last_promotion, do: Path.join(Molt.Config.get(:data_dir), "last_promotion.json")
+  defp last_promotion, do: Path.join(Cultivar.Config.get(:data_dir), "last_promotion.json")
 
   @doc "Removes a worktree and its branch."
   def discard(path) do
-    root = Molt.Config.get(:root)
+    root = Cultivar.Config.get(:root)
     path = Path.expand(path)
-    Molt.Sh.git(root, ["worktree", "remove", "--force", path])
-    Molt.Sh.git(root, ["branch", "-D", Path.basename(path)])
+    Cultivar.Sh.git(root, ["worktree", "remove", "--force", path])
+    Cultivar.Sh.git(root, ["branch", "-D", Path.basename(path)])
     :ok
   end
 
@@ -163,7 +163,7 @@ defmodule Molt.Promoter do
 
   def handle_call({:promote, path, summary, turn, holder}, _from, state) do
     result =
-      case Molt.Cluster.Sync.transfer(holder, self()) do
+      case Cultivar.Cluster.Sync.transfer(holder, self()) do
         :ok ->
           try do
             run(path, summary, turn)
@@ -177,7 +177,7 @@ defmodule Molt.Promoter do
 
     case result do
       {tag, commit} when tag in [:exec, :ok] -> offer(commit, turn, holder)
-      _ -> Molt.Cluster.Sync.release(holder)
+      _ -> Cultivar.Cluster.Sync.release(holder)
     end
 
     {:reply, result, state}
@@ -195,20 +195,20 @@ defmodule Molt.Promoter do
   end
 
   defp adopt_run(commit, file) do
-    root = Molt.Config.get(:root)
-    path = Path.join([Molt.Config.get(:data_dir), "worktrees", "adopt-" <> Molt.Event.new_id()])
+    root = Cultivar.Config.get(:root)
+    path = Path.join([Cultivar.Config.get(:data_dir), "worktrees", "adopt-" <> Cultivar.Event.new_id()])
 
     try do
-      with {:ok, head} <- Molt.Sh.git(root, ["rev-parse", "HEAD"]),
-           {:ok, _} <- Molt.Sh.git(root, ["bundle", "verify", file]),
-           {:ok, _} <- Molt.Sh.git(root, ["fetch", "-q", file, "+refs/molt/offer:refs/molt/incoming"]),
-           {:ok, tip} <- Molt.Sh.git(root, ["rev-parse", "refs/molt/incoming"]),
+      with {:ok, head} <- Cultivar.Sh.git(root, ["rev-parse", "HEAD"]),
+           {:ok, _} <- Cultivar.Sh.git(root, ["bundle", "verify", file]),
+           {:ok, _} <- Cultivar.Sh.git(root, ["fetch", "-q", file, "+refs/cultivar/offer:refs/cultivar/incoming"]),
+           {:ok, tip} <- Cultivar.Sh.git(root, ["rev-parse", "refs/cultivar/incoming"]),
            :ok <- if(tip == commit, do: :ok, else: {:error, "the bundle holds #{tip}, not #{commit}"}) do
         cond do
-          tip == head or match?({:ok, _}, Molt.Sh.git(root, ["merge-base", "--is-ancestor", tip, head])) ->
+          tip == head or match?({:ok, _}, Cultivar.Sh.git(root, ["merge-base", "--is-ancestor", tip, head])) ->
             {:ok, :already}
 
-          match?({:error, _}, Molt.Sh.git(root, ["merge-base", "--is-ancestor", head, tip])) ->
+          match?({:error, _}, Cultivar.Sh.git(root, ["merge-base", "--is-ancestor", head, tip])) ->
             {:error, :diverged}
 
           true ->
@@ -218,7 +218,7 @@ defmodule Molt.Promoter do
         {:error, reason} -> {:error, {:bundle_failed, reason}}
       end
     after
-      Molt.Sh.git(root, ["worktree", "remove", "--force", path])
+      Cultivar.Sh.git(root, ["worktree", "remove", "--force", path])
       File.rm_rf(path)
     end
   end
@@ -229,8 +229,8 @@ defmodule Molt.Promoter do
          :ok <- adopt_checks(root, path),
          :ok <- fast_forward(root, tip),
          :ok <- load(root, head) do
-      Molt.Sh.git(root, ["tag", "-f", "last-good", tip])
-      {:ok, summary} = Molt.Sh.git(root, ["log", "-1", "--format=%s", tip])
+      Cultivar.Sh.git(root, ["tag", "-f", "last-good", tip])
+      {:ok, summary} = Cultivar.Sh.git(root, ["log", "-1", "--format=%s", tip])
       File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => nil, "at" => System.os_time(:second), "reported" => [], "timings_ms" => %{}, "from_peer" => true}))
       announce(tip, summary, changed_files(root, head, tip))
       {:ok, :took}
@@ -239,13 +239,13 @@ defmodule Molt.Promoter do
 
   # A detached worktree of the commit. It is built from nothing, exactly as the promoting node builds a change:
   # no compiled code is copied in, so a stale build cannot hide a broken commit.
-  defp worktree_at(root, path, tip), do: Molt.Sh.git(root, ["worktree", "add", "-q", "--detach", path, tip])
+  defp worktree_at(root, path, tip), do: Cultivar.Sh.git(root, ["worktree", "add", "-q", "--detach", path, tip])
 
   # The checks a peer makes of a commit it is offered: the smoke test and the unit tests, in fresh VMs.
   # Only tests change this, through the `:adopt_checks` setting: `:skip` passes without running them, `{:fail, reason}`
   # refuses with `reason` (say `{:tests_failed, "..."}`). Anything else (the default is `:real`) runs them.
   defp adopt_checks(root, path) do
-    case Molt.Config.get(:adopt_checks) do
+    case Cultivar.Config.get(:adopt_checks) do
       :skip ->
         :ok
 
@@ -259,14 +259,14 @@ defmodule Molt.Promoter do
   end
 
   defp run(path, summary, turn) do
-    root = Molt.Config.get(:root)
+    root = Cultivar.Config.get(:root)
 
     Process.put(:promote_timings, [])
     started = System.monotonic_time(:millisecond)
 
     with :ok <- phase(:commit, fn -> commit(path, summary) end),
-         {:ok, head} <- Molt.Sh.git(root, ["rev-parse", "HEAD"]),
-         {:ok, tip} <- Molt.Sh.git(path, ["rev-parse", "HEAD"]),
+         {:ok, head} <- Cultivar.Sh.git(root, ["rev-parse", "HEAD"]),
+         {:ok, tip} <- Cultivar.Sh.git(path, ["rev-parse", "HEAD"]),
          :ok <- changed(head, tip),
          :ok <- based_on(root, head, tip),
          :ok <- kernel_untouched(root, head, tip),
@@ -275,7 +275,7 @@ defmodule Molt.Promoter do
          {:ok, canary} <- phase(:canary, fn -> canary(path, turn, tip) end),
          # Everything above ran in fresh VMs. Only now does the live node change.
          :ok <- phase(:load, fn -> with(:ok <- fast_forward(root, tip), do: load(root, head)) end) do
-      Molt.Sh.git(root, ["tag", "-f", "last-good", tip])
+      Cultivar.Sh.git(root, ["tag", "-f", "last-good", tip])
       File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => turn && turn.log, "at" => System.os_time(:second), "reported" => [], "timings_ms" => timings(started)}))
       # The note goes to every log first, so that nothing can slip in between
       # the canary's reply and the end of this promotion.
@@ -303,21 +303,21 @@ defmodule Molt.Promoter do
     # The canary reads the live log, and talks to the model the way this node does.
     env = [
       {"MIX_ENV", "test"},
-      {"MOLT_ROOT", path},
-      {"MOLT_DATA", Molt.Config.get(:data_dir)},
-      {"MOLT_BACKEND", Molt.Config.get(:backend)},
-      {"MOLT_MODEL_ID", Molt.Config.get(:model_id)},
-      {"MOLT_API_BASE", Molt.Config.get(:api_base)},
-      {"MOLT_API_SOCKET", Molt.Config.get(:api_socket)},
-      {"MOLT_CONSOLE_PORT", "0"},
-      {"MOLT_CONSOLE_SOCKET", nil},
-      {"MOLT_CANARY_LOG", turn.log},
-      {"MOLT_CANARY_EVAL", turn.eval_id},
-      {"MOLT_CANARY_COMMIT", tip}
+      {"CULTIVAR_ROOT", path},
+      {"CULTIVAR_DATA", Cultivar.Config.get(:data_dir)},
+      {"CULTIVAR_BACKEND", Cultivar.Config.get(:backend)},
+      {"CULTIVAR_MODEL_ID", Cultivar.Config.get(:model_id)},
+      {"CULTIVAR_API_BASE", Cultivar.Config.get(:api_base)},
+      {"CULTIVAR_API_SOCKET", Cultivar.Config.get(:api_socket)},
+      {"CULTIVAR_CONSOLE_PORT", "0"},
+      {"CULTIVAR_CONSOLE_SOCKET", nil},
+      {"CULTIVAR_CANARY_LOG", turn.log},
+      {"CULTIVAR_CANARY_EVAL", turn.eval_id},
+      {"CULTIVAR_CANARY_COMMIT", tip}
     ] ++ cluster_env_unset()
 
-    {output, status} = Molt.Sh.run("mix", ["run", "--no-start", "-e", "Molt.Canary.main()"], cd: path, env: env)
-    marker = Molt.Canary.marker()
+    {output, status} = Cultivar.Sh.run("mix", ["run", "--no-start", "-e", "Cultivar.Canary.main()"], cd: path, env: env)
+    marker = Cultivar.Canary.marker()
 
     answer =
       with true <- is_binary(output),
@@ -340,20 +340,20 @@ defmodule Molt.Promoter do
   # model was shown, then its reply. Any evals in that reply have not been
   # started, which `deferred` tells the loop.
   defp hand_over(turn, %{"results" => results, "reply" => reply, "seen" => seen}) do
-    for result <- results, do: Molt.Log.append(Molt.Event.new(turn.log, "eval", "eval_result", result))
+    for result <- results, do: Cultivar.Log.append(Cultivar.Event.new(turn.log, "eval", "eval_result", result))
     body = %{"text" => reply["text"], "evals" => reply["evals"], "seen" => seen, "deferred" => reply["evals"] != []}
-    Molt.Log.append(Molt.Event.new(turn.log, "model", "assistant", body, %{"extra" => reply["extra"] || %{}}))
+    Cultivar.Log.append(Cultivar.Event.new(turn.log, "model", "assistant", body, %{"extra" => reply["extra"] || %{}}))
   end
 
   defp commit(path, summary) do
-    with {:ok, _} <- Molt.Sh.git(path, ["add", "-A"]),
-         {:ok, status} <- Molt.Sh.git(path, ["status", "--porcelain"]) do
+    with {:ok, _} <- Cultivar.Sh.git(path, ["add", "-A"]),
+         {:ok, status} <- Cultivar.Sh.git(path, ["status", "--porcelain"]) do
       if status == "" do
         :ok
       else
-        identity = ["-c", "user.name=molt", "-c", "user.email=molt@localhost"]
+        identity = ["-c", "user.name=cultivar", "-c", "user.email=cultivar@localhost"]
 
-        case Molt.Sh.git(path, identity ++ ["commit", "-q", "-m", summary]) do
+        case Cultivar.Sh.git(path, identity ++ ["commit", "-q", "-m", summary]) do
           {:ok, _} -> :ok
           {:error, output} -> {:error, {:commit_failed, output}}
         end
@@ -367,12 +367,12 @@ defmodule Molt.Promoter do
   defp changed(_, _), do: :ok
 
   defp based_on(root, head, tip) do
-    case Molt.Sh.git(root, ["merge-base", head, tip]) do
+    case Cultivar.Sh.git(root, ["merge-base", head, tip]) do
       {:ok, ^head} ->
         :ok
 
       {:ok, base} ->
-        {:ok, landed} = Molt.Sh.git(root, ["log", "--oneline", "#{base}..#{head}"])
+        {:ok, landed} = Cultivar.Sh.git(root, ["log", "--oneline", "#{base}..#{head}"])
         {:error, {:base_moved, "HEAD is now #{head}. Rebase your branch onto it and promote again. Landed since your base:\n#{landed}"}}
 
       {:error, output} ->
@@ -382,7 +382,7 @@ defmodule Molt.Promoter do
 
   # --no-renames: with rename detection a file moved out of kernel/ is listed only under its new name.
   defp kernel_untouched(root, head, tip) do
-    {:ok, names} = Molt.Sh.git(root, ["diff", "--name-only", "--no-renames", head, tip])
+    {:ok, names} = Cultivar.Sh.git(root, ["diff", "--name-only", "--no-renames", head, tip])
     touched = for file <- String.split(names, "\n", trim: true), Enum.any?(@kernel, &String.starts_with?(file, &1)), do: file
 
     if touched == [], do: :ok, else: {:error, {:kernel_touched, touched}}
@@ -397,7 +397,7 @@ defmodule Molt.Promoter do
   end
 
   defp fast_forward(root, tip) do
-    case Molt.Sh.git(root, ["merge", "-q", "--ff-only", tip]) do
+    case Cultivar.Sh.git(root, ["merge", "-q", "--ff-only", tip]) do
       {:ok, _} -> :ok
       {:error, output} -> {:error, {:main_checkout_not_clean, output}}
     end
@@ -405,19 +405,19 @@ defmodule Molt.Promoter do
 
   # The change has passed in a fresh VM. Now load it here, and check the node still works.
   defp load(root, previous) do
-    with {:ok, _status} <- Molt.Reload.all(root),
-         :ok <- Molt.Health.check() do
+    with {:ok, _status} <- Cultivar.Reload.all(root),
+         :ok <- Cultivar.Health.check() do
       :ok
     else
       {:error, reason} ->
-        Molt.Sh.git(root, ["reset", "-q", "--hard", previous])
-        Molt.Reload.all(root)
+        Cultivar.Sh.git(root, ["reset", "-q", "--hard", previous])
+        Cultivar.Reload.all(root)
         {:error, {:failed_after_loading_and_was_rolled_back, reason}}
     end
   end
 
   defp changed_files(root, head, tip) do
-    case Molt.Sh.git(root, ["diff", "--name-only", "--no-renames", head, tip]) do
+    case Cultivar.Sh.git(root, ["diff", "--name-only", "--no-renames", head, tip]) do
       {:ok, names} -> String.split(names, "\n", trim: true)
       _ -> []
     end
@@ -425,34 +425,34 @@ defmodule Molt.Promoter do
 
   defp announce(commit, summary, files) do
     body = %{"commit" => String.slice(commit, 0, 12), "summary" => summary, "files" => files}
-    for log <- Molt.Log.logs(), do: Molt.Log.append(Molt.Event.new(log, "promoter", "code_changed", body))
+    for log <- Cultivar.Log.logs(), do: Cultivar.Log.append(Cultivar.Event.new(log, "promoter", "code_changed", body))
   end
 
   # A fresh VM that cannot touch the live node's data, console, gateway or API key.
   defp mix(path, args) do
     env = [
       {"MIX_ENV", "test"},
-      {"MOLT_ROOT", path},
-      {"MOLT_DATA", Path.join(path, "_build/scratch-data")},
-      {"MOLT_BACKEND", "fake"},
-      {"MOLT_CONSOLE_PORT", "0"},
-      {"MOLT_CONSOLE_SOCKET", nil},
-      {"MOLT_API_SOCKET", nil},
+      {"CULTIVAR_ROOT", path},
+      {"CULTIVAR_DATA", Path.join(path, "_build/scratch-data")},
+      {"CULTIVAR_BACKEND", "fake"},
+      {"CULTIVAR_CONSOLE_PORT", "0"},
+      {"CULTIVAR_CONSOLE_SOCKET", nil},
+      {"CULTIVAR_API_SOCKET", nil},
       {"ANTHROPIC_API_KEY", nil}
     ] ++ cluster_env_unset()
 
-    Molt.Sh.run("mix", args, cd: path, env: env)
+    Cultivar.Sh.run("mix", args, cd: path, env: env)
   end
 
   @doc """
   The environment entries (`{name, nil}`, which `System.cmd/3` reads as "unset") that keep a fresh VM out of the cluster
-  this node is in: every `MOLT_NODE_*` and `MOLT_CLUSTER_*` variable of `environment`. A VM started from a clustered
-  node's environment would otherwise start `Molt.Cluster` under the inherited name (the smoke test, which is a kernel
+  this node is in: every `CULTIVAR_NODE_*` and `CULTIVAR_CLUSTER_*` variable of `environment`. A VM started from a clustered
+  node's environment would otherwise start `Cultivar.Cluster` under the inherited name (the smoke test, which is a kernel
   file and cannot pin anything itself, starts the whole application) and hold the promotion lock, and the test suite
   would find itself in a cluster. Every VM the promoter starts gets these, whatever the test helper does.
   """
   def cluster_env_unset(environment \\ System.get_env()) do
-    for {name, _} <- environment, String.starts_with?(name, ["MOLT_NODE_", "MOLT_CLUSTER_"]), do: {name, nil}
+    for {name, _} <- environment, String.starts_with?(name, ["CULTIVAR_NODE_", "CULTIVAR_CLUSTER_"]), do: {name, nil}
   end
 
   defp last(text, chars), do: if(String.length(text) > chars, do: String.slice(text, -chars, chars), else: text)

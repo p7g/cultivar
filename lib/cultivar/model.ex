@@ -1,8 +1,8 @@
-defmodule Molt.Model do
+defmodule Cultivar.Model do
   @moduledoc """
   The one function that asks a model what to do next.
 
-  A backend takes a view built by `Molt.Context` and returns a reply in molt's
+  A backend takes a view built by `Cultivar.Context` and returns a reply in cultivar's
   own shape. Provider wire formats never leave the backend module.
 
   View: `%{system: text, messages: [message]}`, optionally with `system_shared: text`
@@ -22,15 +22,15 @@ defmodule Molt.Model do
   How long a backend waits before trying a failed call again, in milliseconds: attempt² times the `:retry_base_ms`
   setting, so 2 s, 8 s and 18 s after the first, second and third attempt. Both backends use it.
   """
-  def retry_pause(attempt), do: attempt * attempt * Molt.Config.get(:retry_base_ms)
+  def retry_pause(attempt), do: attempt * attempt * Cultivar.Config.get(:retry_base_ms)
 
   @doc "Asks the configured backend for the next reply, within the hourly budget."
   def complete(view) do
-    with :ok <- Molt.Budget.spend() do
+    with :ok <- Cultivar.Budget.spend() do
       case backend().complete(view) do
         {:error, reason} = error ->
-          # A "prompt too long" error that states the maximum tells us the window (see `Molt.Window`).
-          Molt.Window.learn(reason)
+          # A "prompt too long" error that states the maximum tells us the window (see `Cultivar.Window`).
+          Cultivar.Window.learn(reason)
           error
 
         ok ->
@@ -68,7 +68,7 @@ defmodule Molt.Model do
   True if a reply (its `extra`, as stored in an `assistant` event) was cut off at the output limit.
   Both backends set `extra["truncated"]` to true in that case (Anthropic: `stop_reason` "max_tokens";
   Chat Completions: `finish_reason` "length") and leave the key out otherwise. A cut-off reply is never
-  acted on: see `Molt.Loop` and `Molt.Context`.
+  acted on: see `Cultivar.Loop` and `Cultivar.Context`.
   """
   def truncated?(%{"truncated" => true}), do: true
   def truncated?(_), do: false
@@ -76,10 +76,10 @@ defmodule Molt.Model do
   @doc "The backend module in use."
 
   def backend do
-    case Molt.Config.get(:backend) do
-      "fake" -> Molt.Model.Fake
-      "anthropic" -> Molt.Model.Anthropic
-      "openai" -> Molt.Model.OpenAI
+    case Cultivar.Config.get(:backend) do
+      "fake" -> Cultivar.Model.Fake
+      "anthropic" -> Cultivar.Model.Anthropic
+      "openai" -> Cultivar.Model.OpenAI
     end
   end
 end

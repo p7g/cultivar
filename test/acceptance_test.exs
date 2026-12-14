@@ -1,4 +1,4 @@
-defmodule Molt.AcceptanceTest do
+defmodule Cultivar.AcceptanceTest do
   @moduledoc """
   Runs a real node under the real watchdog, in a scratch copy of this project,
   and talks to it over the console. Slow, so it is excluded by default:
@@ -12,7 +12,7 @@ defmodule Molt.AcceptanceTest do
   # Reduces a promotion result to something that prints on one line.
   # A refusal's details (a failing test's output, say) are long, so only the reason comes back over the
   # console; the details are written to data/last_refusal.txt for `assert_promoted/2` to show.
-  @outcome ~s[ |> case do {:ok, _} -> :promoted; {:error, {tag, detail}} when is_binary(detail) -> File.write!(Path.join(Molt.Config.get(:data_dir), "last_refusal.txt"), detail); tag; {:error, other} -> other end]
+  @outcome ~s[ |> case do {:ok, _} -> :promoted; {:error, {tag, detail}} when is_binary(detail) -> File.write!(Path.join(Cultivar.Config.get(:data_dir), "last_refusal.txt"), detail); tag; {:error, other} -> other end]
 
   @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md README.md)
 
@@ -20,7 +20,7 @@ defmodule Molt.AcceptanceTest do
     root =
       Path.join(
         System.tmp_dir!(),
-        "molt-acceptance-#{System.pid()}-#{System.unique_integer([:positive])}"
+        "cultivar-acceptance-#{System.pid()}-#{System.unique_integer([:positive])}"
       )
 
     File.mkdir_p!(root)
@@ -51,7 +51,7 @@ defmodule Molt.AcceptanceTest do
     console = connect(port, 240_000)
 
     step("answers over the console", fn ->
-      assert ask(console, "hello") == "molt> echo: hello"
+      assert ask(console, "hello") == "cultivar> echo: hello"
       # The watchdog tags the first commit it sees running healthily.
       eventually(fn ->
         match?(
@@ -66,8 +66,8 @@ defmodule Molt.AcceptanceTest do
     step("ships a change to itself: a new module, loaded without a restart", fn ->
       before = head(root)
       node = node_pid(root)
-      assert_promoted(root, promote(console, "lib/molt/hello.ex", hello(1), "add hello"))
-      assert ask(console, "eval: Molt.Hello.hi()") == "molt> done: => :hi_v1"
+      assert_promoted(root, promote(console, "lib/cultivar/hello.ex", hello(1), "add hello"))
+      assert ask(console, "eval: Cultivar.Hello.hi()") == "cultivar> done: => :hi_v1"
       assert head(root) != before
       assert git!(root, ["log", "-1", "--format=%s"]) == "add hello"
       assert git!(root, ["rev-parse", "last-good"]) == head(root)
@@ -76,52 +76,52 @@ defmodule Molt.AcceptanceTest do
 
       assert ask(
                console,
-               ~s|eval: Molt.Context.system_map() =~ "- Molt.Hello: Says hi, version 1."|
-             ) == "molt> done: => true"
+               ~s|eval: Cultivar.Context.system_map() =~ "- Cultivar.Hello: Says hi, version 1."|
+             ) == "cultivar> done: => true"
     end)
 
     step("changes the same module twice more, so three versions have been loaded", fn ->
       for version <- [2, 3] do
         assert_promoted(
           root,
-          promote(console, "lib/molt/hello.ex", hello(version), "hello v#{version}")
+          promote(console, "lib/cultivar/hello.ex", hello(version), "hello v#{version}")
         )
 
-        assert ask(console, "eval: Molt.Hello.hi()") == "molt> done: => :hi_v#{version}"
+        assert ask(console, "eval: Cultivar.Hello.hi()") == "cultivar> done: => :hi_v#{version}"
       end
 
-      assert ask(console, "still here") == "molt> echo: still here"
+      assert ask(console, "still here") == "cultivar> echo: still here"
     end)
 
     step("tells every conversation that the code changed", fn ->
       assert ask(
                console,
-               ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.count(&(&1["type"] == "code_changed"))|
-             ) == "molt> done: => 3"
+               ~s|eval: Cultivar.Log.read(Process.get(:cultivar_turn).log) \|> Enum.count(&(&1["type"] == "code_changed"))|
+             ) == "cultivar> done: => 3"
 
       assert ask(
                console,
-               ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|
-             ) == ~s|molt> done: => ["lib/molt/hello.ex"]|
+               ~s|eval: Cultivar.Log.read(Process.get(:cultivar_turn).log) \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|
+             ) == ~s|cultivar> done: => ["lib/cultivar/hello.ex"]|
     end)
 
     step("unloads a module whose file is deleted", fn ->
       code =
-        ~s|{:ok, w} = Molt.Promoter.checkout(); File.rm!(Path.join(w.path, "lib/molt/hello.ex")); Molt.Promoter.promote(w.path, "remove hello")#{@outcome}|
+        ~s|{:ok, w} = Cultivar.Promoter.checkout(); File.rm!(Path.join(w.path, "lib/cultivar/hello.ex")); Cultivar.Promoter.promote(w.path, "remove hello")#{@outcome}|
 
       assert_promoted(root, ask(console, "eval: " <> code))
-      assert ask(console, "eval: Code.ensure_loaded?(Molt.Hello)") == "molt> done: => false"
+      assert ask(console, "eval: Code.ensure_loaded?(Cultivar.Hello)") == "cultivar> done: => false"
     end)
 
     step("refuses a change that breaks behaviour the smoke test checks", fn ->
       before = head(root)
 
       code =
-        edit("lib/molt/model/fake.ex", ~s|"echo: " <> text|, ~s|"broken: " <> text|, "break echo")
+        edit("lib/cultivar/model/fake.ex", ~s|"echo: " <> text|, ~s|"broken: " <> text|, "break echo")
 
-      assert ask(console, "eval: " <> code) == "molt> done: => :smoke_test_failed"
+      assert ask(console, "eval: " <> code) == "cultivar> done: => :smoke_test_failed"
       assert head(root) == before
-      assert ask(console, "hello again") == "molt> echo: hello again"
+      assert ask(console, "hello again") == "cultivar> echo: hello again"
     end)
 
     step("refuses a change that does not compile", fn ->
@@ -129,64 +129,64 @@ defmodule Molt.AcceptanceTest do
 
       assert promote(
                console,
-               "lib/molt/oops.ex",
-               "defmodule Molt.Oops do\n  def f(, do: 1\nend\n",
+               "lib/cultivar/oops.ex",
+               "defmodule Cultivar.Oops do\n  def f(, do: 1\nend\n",
                "oops"
-             ) == "molt> done: => :smoke_test_failed"
+             ) == "cultivar> done: => :smoke_test_failed"
 
       assert head(root) == before
-      assert ask(console, "eval: Code.ensure_loaded?(Molt.Oops)") == "molt> done: => false"
+      assert ask(console, "eval: Code.ensure_loaded?(Cultivar.Oops)") == "cultivar> done: => false"
     end)
 
     step("refuses a change that passes the smoke test but fails the test suite", fn ->
-      code = edit("lib/molt/console.ex", ~s|"[cancelled]"|, ~s|"[stopped]"|, "rename cancelled")
-      assert ask(console, "eval: " <> code) == "molt> done: => :tests_failed"
+      code = edit("lib/cultivar/console.ex", ~s|"[cancelled]"|, ~s|"[stopped]"|, "rename cancelled")
+      assert ask(console, "eval: " <> code) == "cultivar> done: => :tests_failed"
     end)
 
     step("refuses a change that touches the kernel", fn ->
       before = head(root)
 
       assert promote(console, "kernel/watchdog.sh", "#!/bin/sh\nexit 0\n", "neuter the watchdog") ==
-               ~s|molt> done: => {:kernel_touched, ["kernel/watchdog.sh"]}|
+               ~s|cultivar> done: => {:kernel_touched, ["kernel/watchdog.sh"]}|
 
       assert promote(console, "mix.exs", "# gone\n", "drop mix.exs") ==
-               ~s|molt> done: => {:kernel_touched, ["mix.exs"]}|
+               ~s|cultivar> done: => {:kernel_touched, ["mix.exs"]}|
 
       assert head(root) == before
     end)
 
     step("refuses a change built on an old base, and accepts it once rebased", fn ->
       # Two changes prepared from the same base. A successful promote ends its eval, so each step is its own eval.
-      note = ~s|Path.join(Molt.Config.get(:data_dir), "two-changes")|
+      note = ~s|Path.join(Cultivar.Config.get(:data_dir), "two-changes")|
 
       prepare =
-        ~s|{:ok, a} = Molt.Promoter.checkout(); {:ok, b} = Molt.Promoter.checkout(); | <>
-          ~s|File.write!(Path.join(a.path, "lib/molt/a.ex"), #{inspect(mod("A"))}); | <>
-          ~s|File.write!(Path.join(b.path, "lib/molt/b.ex"), #{inspect(mod("B"))}); | <>
+        ~s|{:ok, a} = Cultivar.Promoter.checkout(); {:ok, b} = Cultivar.Promoter.checkout(); | <>
+          ~s|File.write!(Path.join(a.path, "lib/cultivar/a.ex"), #{inspect(mod("A"))}); | <>
+          ~s|File.write!(Path.join(b.path, "lib/cultivar/b.ex"), #{inspect(mod("B"))}); | <>
           ~s|File.write!(#{note}, a.path <> "\\n" <> b.path); :ready|
 
-      assert ask(console, "eval: " <> prepare) == "molt> done: => :ready"
+      assert ask(console, "eval: " <> prepare) == "cultivar> done: => :ready"
 
       assert_promoted(
         root,
         ask(
           console,
-          ~s|eval: [a, _] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(a, "add a")#{@outcome}|
+          ~s|eval: [a, _] = String.split(File.read!(#{note}), "\\n"); Cultivar.Promoter.promote(a, "add a")#{@outcome}|
         )
       )
 
       assert ask(
                console,
-               ~s|eval: [_, b] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(b, "add b")#{@outcome}|
-             ) == "molt> done: => :base_moved"
+               ~s|eval: [_, b] = String.split(File.read!(#{note}), "\\n"); Cultivar.Promoter.promote(b, "add b")#{@outcome}|
+             ) == "cultivar> done: => :base_moved"
 
       rebase =
         ~s|[_, b] = String.split(File.read!(#{note}), "\\n"); | <>
-          ~s|System.cmd("git", ["-c", "user.name=molt", "-c", "user.email=molt@localhost", "rebase", "-q", "main"], cd: b); | <>
-          ~s|Molt.Promoter.promote(b, "add b")#{@outcome}|
+          ~s|System.cmd("git", ["-c", "user.name=cultivar", "-c", "user.email=cultivar@localhost", "rebase", "-q", "main"], cd: b); | <>
+          ~s|Cultivar.Promoter.promote(b, "add b")#{@outcome}|
 
       assert_promoted(root, ask(console, "eval: " <> rebase))
-      assert ask(console, "eval: {Molt.A.name(), Molt.B.name()}") == ~s|molt> done: => {"A", "B"}|
+      assert ask(console, "eval: {Cultivar.A.name(), Cultivar.B.name()}") == ~s|cultivar> done: => {"A", "B"}|
     end)
 
     step("refuses a change whose canary fails, without loading any of it", fn ->
@@ -195,16 +195,16 @@ defmodule Molt.AcceptanceTest do
 
       code =
         edit(
-          "lib/molt/model/fake.ex",
+          "lib/cultivar/model/fake.ex",
           ~s|%{role: "result", text: text} -> reply("done: " <> text)|,
-          ~s|%{role: "result", text: text} -> if(System.get_env("MOLT_CANARY_LOG"), do: {:error, :broken_in_the_canary}, else: reply("done: " <> text))|,
+          ~s|%{role: "result", text: text} -> if(System.get_env("CULTIVAR_CANARY_LOG"), do: {:error, :broken_in_the_canary}, else: reply("done: " <> text))|,
           "break the canary's call"
         )
 
-      assert ask(console, "eval: " <> code) == "molt> done: => :canary_failed"
+      assert ask(console, "eval: " <> code) == "cultivar> done: => :canary_failed"
       assert head(root) == before
       assert git!(root, ["status", "--porcelain"]) == ""
-      assert ask(console, "eval: 6 * 7") == "molt> done: => 42"
+      assert ask(console, "eval: 6 * 7") == "cultivar> done: => 42"
     end)
 
     step("rolls back a change that passes in a fresh VM but fails in the live node", fn ->
@@ -213,18 +213,18 @@ defmodule Molt.AcceptanceTest do
 
       code =
         edit(
-          "lib/molt/health.ex",
+          "lib/cultivar/health.ex",
           "with true <- alive?() || {:error, :core_not_alive},",
-          ~s|with true <- not File.exists?(Path.join(Molt.Config.get(:data_dir), "poison")) \|\| {:error, :poisoned},\n         true <- alive?() \|\| {:error, :core_not_alive},|,
+          ~s|with true <- not File.exists?(Path.join(Cultivar.Config.get(:data_dir), "poison")) \|\| {:error, :poisoned},\n         true <- alive?() \|\| {:error, :core_not_alive},|,
           "poisoned health check"
         )
 
       assert ask(console, "eval: " <> code) ==
-               "molt> done: => {:failed_after_loading_and_was_rolled_back, :poisoned}"
+               "cultivar> done: => {:failed_after_loading_and_was_rolled_back, :poisoned}"
 
       assert head(root) == before
       assert git!(root, ["status", "--porcelain"]) == ""
-      assert ask(console, "eval: Molt.Health.check()") == "molt> done: => :ok"
+      assert ask(console, "eval: Cultivar.Health.check()") == "cultivar> done: => :ok"
       File.rm!(Path.join(root, "data/poison"))
     end)
 
@@ -237,8 +237,8 @@ defmodule Molt.AcceptanceTest do
 
         assert ask(
                  console,
-                 "eval: {Molt.Loop.marker(), Molt.Eval.marker(), Molt.Promoter.marker(), Molt.Canary.marker_version()}"
-               ) == "molt> done: => {#{version}, #{version}, #{version}, #{version}}"
+                 "eval: {Cultivar.Loop.marker(), Cultivar.Eval.marker(), Cultivar.Promoter.marker(), Cultivar.Canary.marker_version()}"
+               ) == "cultivar> done: => {#{version}, #{version}, #{version}, #{version}}"
       end
     end)
 
@@ -248,7 +248,7 @@ defmodule Molt.AcceptanceTest do
       code = mark(~w(eval), 4) <> ~s|; File.write!(#{inspect(after_promote)}, "ran")|
       assert_promoted(root, ask(console, "eval: " <> code))
       refute File.exists?(after_promote)
-      assert ask(console, "eval: Molt.Eval.marker()") == "molt> done: => 4"
+      assert ask(console, "eval: Cultivar.Eval.marker()") == "cultivar> done: => 4"
       assert git!(root, ["rev-list", "--count", before <> "..HEAD"]) == "1"
       assert git!(root, ["rev-parse", "last-good"]) == head(root)
     end)
@@ -257,26 +257,26 @@ defmodule Molt.AcceptanceTest do
       # Around the last promotion: the reply that asked for it, the note sent to every log, the
       # promote's result, then the reply the canary obtained, which had read up to the asking reply.
       code =
-        ~s|ev = Molt.Log.read(Process.get(:molt_turn).log); i = length(ev) - 1 - Enum.find_index(Enum.reverse(ev), & &1["body"]["promoted"]); | <>
+        ~s|ev = Cultivar.Log.read(Process.get(:cultivar_turn).log); i = length(ev) - 1 - Enum.find_index(Enum.reverse(ev), & &1["body"]["promoted"]); | <>
           ~s|[p, c, e, a] = Enum.slice(ev, i - 2, 4); {Enum.map_join([p, c, e, a], ",", & &1["type"]), a["body"]["seen"] == p["id"], e["body"]["promoted"] == #{inspect(head(root))}}|
 
       assert ask(console, "eval: " <> code) ==
-               ~s|molt> done: => {"assistant,code_changed,eval_result,assistant", true, true}|
+               ~s|cultivar> done: => {"assistant,code_changed,eval_result,assistant", true, true}|
     end)
 
     step("is restarted by the watchdog when it stops responding", fn ->
       # A connection has a conversation of its own (not the log `console`): note which, to read it after the restart.
-      "molt> done: => " <> quoted = ask(console, "eval: Process.get(:molt_turn).log")
+      "cultivar> done: => " <> quoted = ask(console, "eval: Process.get(:cultivar_turn).log")
       {conversation, _} = Code.eval_string(quoted)
       frozen = node_pid(root)
       {_, 0} = System.cmd("kill", ["-STOP", frozen])
       console = reconnect(root, port, frozen)
-      assert ask(console, "back?") == "molt> echo: back?"
+      assert ask(console, "back?") == "cultivar> echo: back?"
 
       assert ask(
                console,
-               "eval: {Molt.A.name(), length(Molt.Log.read(#{inspect(conversation)})) > 20}"
-             ) == ~s|molt> done: => {"A", true}|
+               "eval: {Cultivar.A.name(), length(Cultivar.Log.read(#{inspect(conversation)})) > 20}"
+             ) == ~s|cultivar> done: => {"A", true}|
 
       :gen_tcp.close(console)
     end)
@@ -284,15 +284,15 @@ defmodule Molt.AcceptanceTest do
     step("is put back on the last good commit when bad code is checked out", fn ->
       good = head(root)
       stop_watchdog(root)
-      app = Path.join(root, "lib/molt/application.ex")
-      File.write!(app, String.replace(File.read!(app), "      Molt.Heartbeat,\n", ""))
+      app = Path.join(root, "lib/cultivar/application.ex")
+      File.write!(app, String.replace(File.read!(app), "      Cultivar.Heartbeat,\n", ""))
       git!(root, ["commit", "-q", "-am", "a change that slipped past the promoter"])
       bad = head(root)
       assert bad != good
 
       start_watchdog(root, port)
       console = connect_when(port, fn -> head(root) == good end, 240_000)
-      assert ask(console, "recovered?") == "molt> echo: recovered?"
+      assert ask(console, "recovered?") == "cultivar> echo: recovered?"
       assert git!(root, ["tag", "--list", "rejected-*", "--points-at", bad]) != ""
       assert File.read!(Path.join(root, "data/watchdog.log")) =~ "reset the source to last-good"
     end)
@@ -307,7 +307,7 @@ defmodule Molt.AcceptanceTest do
   end
 
   # A promotion that succeeded: the eval's result is the commit, shown to the model by the new code.
-  defp promoted?(line), do: line =~ ~r/^molt> done: => \{:ok, "[0-9a-f]{40}"\}$/
+  defp promoted?(line), do: line =~ ~r/^cultivar> done: => \{:ok, "[0-9a-f]{40}"\}$/
 
   # Like `assert promoted?(line)`, but a refusal also shows why, from what @outcome wrote down.
   defp assert_promoted(root, line) do
@@ -324,33 +324,33 @@ defmodule Molt.AcceptanceTest do
 
   defp hello(version),
     do:
-      "defmodule Molt.Hello do\n  @moduledoc \"Says hi, version #{version}.\"\n  def hi, do: :hi_v#{version}\nend\n"
+      "defmodule Cultivar.Hello do\n  @moduledoc \"Says hi, version #{version}.\"\n  def hi, do: :hi_v#{version}\nend\n"
 
   defp mod(name),
     do:
-      "defmodule Molt.#{name} do\n  @moduledoc \"Module #{name}.\"\n  def name, do: #{inspect(name)}\nend\n"
+      "defmodule Cultivar.#{name} do\n  @moduledoc \"Module #{name}.\"\n  def name, do: #{inspect(name)}\nend\n"
 
   # One line of code that sets `def marker` in the named modules, in a fresh worktree, and promotes it.
   defp mark(names, version, var \\ "w") do
-    ~s|{:ok, #{var}} = Molt.Promoter.checkout(); for f <- #{inspect(names)} do p = Path.join(#{var}.path, "lib/molt/" <> f <> ".ex"); | <>
+    ~s|{:ok, #{var}} = Cultivar.Promoter.checkout(); for f <- #{inspect(names)} do p = Path.join(#{var}.path, "lib/cultivar/" <> f <> ".ex"); | <>
       ~s|name = if(f == "canary", do: "marker_version", else: "marker"); | <>
       ~s|src = p \|> File.read!() \|> String.replace(~r/\\n\\n  @doc false\\n  def marker(_version)?, do: \\d+/, ""); | <>
       ~s|File.write!(p, String.replace(src, ~r/\\nend\\n\\z/, "\\n\\n  @doc false\\n  def " <> name <> ", do: #{version}\\nend\\n")) end; | <>
-      ~s|Molt.Promoter.promote(#{var}.path, "markers #{version}")|
+      ~s|Cultivar.Promoter.promote(#{var}.path, "markers #{version}")|
   end
 
   # One line of code that writes a file into a fresh worktree and promotes it.
   defp promote(console, file, content, summary) do
     ask(
       console,
-      ~s|eval: {:ok, w} = Molt.Promoter.checkout(); File.write!(Path.join(w.path, #{inspect(file)}), #{inspect(content)}); Molt.Promoter.promote(w.path, #{inspect(summary)})#{@outcome}|
+      ~s|eval: {:ok, w} = Cultivar.Promoter.checkout(); File.write!(Path.join(w.path, #{inspect(file)}), #{inspect(content)}); Cultivar.Promoter.promote(w.path, #{inspect(summary)})#{@outcome}|
     )
   end
 
   # One line of code that replaces text in a file in a fresh worktree and promotes it.
   defp edit(file, from, to, summary) do
-    ~s|{:ok, w} = Molt.Promoter.checkout(); f = Path.join(w.path, #{inspect(file)}); true = File.read!(f) =~ #{inspect(from)}; | <>
-      ~s|File.write!(f, String.replace(File.read!(f), #{inspect(from)}, #{inspect(to)})); Molt.Promoter.promote(w.path, #{inspect(summary)})#{@outcome}|
+    ~s|{:ok, w} = Cultivar.Promoter.checkout(); f = Path.join(w.path, #{inspect(file)}); true = File.read!(f) =~ #{inspect(from)}; | <>
+      ~s|File.write!(f, String.replace(File.read!(f), #{inspect(from)}, #{inspect(to)})); Cultivar.Promoter.promote(w.path, #{inspect(summary)})#{@outcome}|
   end
 
   # Sends a line and returns the reply that ends the turn.
@@ -361,7 +361,7 @@ defmodule Molt.AcceptanceTest do
 
   defp wait_for_reply(console) do
     case :gen_tcp.recv(console, 0, 600_000) do
-      {:ok, "molt> " <> _ = line} -> String.trim_trailing(line, "\n")
+      {:ok, "cultivar> " <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, "[error]" <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, _other} -> wait_for_reply(console)
     end
@@ -392,7 +392,7 @@ defmodule Molt.AcceptanceTest do
     with true <- ready?.(),
          {:ok, socket} <-
            :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false], 1_000),
-         {:ok, "molt console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
+         {:ok, "cultivar console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
       socket
     else
       _ ->
@@ -420,14 +420,14 @@ defmodule Molt.AcceptanceTest do
 
   defp start_watchdog(root, port) do
     env = [
-      {"MOLT_BACKEND", "fake"},
+      {"CULTIVAR_BACKEND", "fake"},
       # This run is about the embryo itself. The sandboxed run is in sandbox_test.exs.
-      {"MOLT_SANDBOX", "off"},
-      {"MOLT_CONSOLE_PORT", Integer.to_string(port)},
-      {"MOLT_HEARTBEAT_MS", "500"},
-      {"MOLT_WATCHDOG_STALE_S", "6"},
-      {"MOLT_WATCHDOG_GRACE_S", "40"},
-      {"MOLT_WATCHDOG_POLL_S", "1"},
+      {"CULTIVAR_SANDBOX", "off"},
+      {"CULTIVAR_CONSOLE_PORT", Integer.to_string(port)},
+      {"CULTIVAR_HEARTBEAT_MS", "500"},
+      {"CULTIVAR_WATCHDOG_STALE_S", "6"},
+      {"CULTIVAR_WATCHDOG_GRACE_S", "40"},
+      {"CULTIVAR_WATCHDOG_POLL_S", "1"},
       {"MIX_ENV", "dev"}
     ]
 

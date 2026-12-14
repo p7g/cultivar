@@ -1,4 +1,4 @@
-defmodule Molt.Loop do
+defmodule Cultivar.Loop do
   @moduledoc """
   One conversation. A loop owns a log id: it wakes when the log gains an event
   worth answering, asks the model, runs any evals, and appends what happened.
@@ -29,7 +29,7 @@ defmodule Molt.Loop do
   """
   use GenServer, restart: :transient
 
-  def start_link(log), do: GenServer.start_link(__MODULE__, log, name: {:via, Registry, {Molt.Loops, log}})
+  def start_link(log), do: GenServer.start_link(__MODULE__, log, name: {:via, Registry, {Cultivar.Loops, log}})
 
   @doc "The state of a loop that has just started. Everything else lives in the log."
   def fresh(log), do: %{log: log, task: nil, crashes: 0, stale: false, idle_timer: nil}
@@ -42,12 +42,12 @@ defmodule Molt.Loop do
     last = events |> Enum.reverse() |> Enum.find(&(&1["type"] in ["assistant", "eval_result", "error", "cancelled"]))
 
     case last do
-      nil -> Enum.any?(events, &Molt.Event.wake?/1)
+      nil -> Enum.any?(events, &Cultivar.Event.wake?/1)
       %{"type" => "eval_result"} -> true
       %{"type" => "assistant", "body" => %{"evals" => [_ | _]}} -> true
       # Cut off at the output limit, with nothing to run: the turn goes on with one more call (see `step/2`).
       %{"type" => "assistant", "body" => %{"evals" => []}, "extra" => %{"truncated" => true}} -> true
-      %{"body" => body} -> events |> after_id(body["seen"]) |> Enum.any?(&Molt.Event.wake?/1)
+      %{"body" => body} -> events |> after_id(body["seen"]) |> Enum.any?(&Cultivar.Event.wake?/1)
     end
   end
 
@@ -80,14 +80,14 @@ defmodule Molt.Loop do
   `extra` records which queued event it came from.
   """
   def delivery(%{"type" => "queued"} = queued) do
-    Molt.Event.new(queued["log"], queued["source"], "message", queued["body"] || %{}, %{
+    Cultivar.Event.new(queued["log"], queued["source"], "message", queued["body"] || %{}, %{
       "id" => delivery_id(queued["id"]),
       "extra" => %{"delivered_from" => queued["id"]}
     })
   end
 
   @doc "True if a loop has anything to do: a turn to run, or follow-ups to deliver."
-  def work?(events), do: pending?(events) or undelivered(events) != [] or Molt.Compact.requested?(events)
+  def work?(events), do: pending?(events) or undelivered(events) != [] or Cultivar.Compact.requested?(events)
 
   defp after_id(events, nil), do: events
 
@@ -100,7 +100,7 @@ defmodule Molt.Loop do
 
   @impl true
   def init(log) do
-    Molt.Log.subscribe(log)
+    Cultivar.Log.subscribe(log)
     {:ok, fresh(log), {:continue, :check}}
   end
 
@@ -126,7 +126,7 @@ defmodule Molt.Loop do
   def handle_info({:event, %{"type" => "compact_request"}}, state), do: {:noreply, maybe_start(state)}
 
   def handle_info({:event, event}, state) do
-    {:noreply, if(Molt.Event.wake?(event), do: maybe_start(state), else: state)}
+    {:noreply, if(Cultivar.Event.wake?(event), do: maybe_start(state), else: state)}
   end
 
   # The turn finished.
@@ -151,10 +151,10 @@ defmodule Molt.Loop do
   # that was overtaken by a newer call (a turn started and ended since) does nothing.
   def handle_info({:idle_compact, started_ms}, %{task: nil, idle_timer: {_, started_ms}} = state) do
     state = %{state | idle_timer: nil}
-    events = Molt.Log.read(state.log)
+    events = Cultivar.Log.read(state.log)
 
     if idle?(events) and idle_due?(events) do
-      {:noreply, %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :idle_compact, [state.log])}}
+      {:noreply, %{state | task: Task.Supervisor.async_nolink(Cultivar.Tasks, Cultivar.Loop, :idle_compact, [state.log])}}
     else
       {:noreply, state}
     end
@@ -163,11 +163,11 @@ defmodule Molt.Loop do
   def handle_info(_other, state), do: {:noreply, state}
 
   # Nothing to do: no pending turn, no request, no follow-up waiting.
-  defp idle?(events), do: not pending?(events) and not Molt.Compact.requested?(events) and undelivered(events) == []
+  defp idle?(events), do: not pending?(events) and not Cultivar.Compact.requested?(events) and undelivered(events) == []
 
   defp idle_due?(events) do
-    case Molt.Compact.last_call(events) do
-      %{size: size} -> size > Molt.Config.get(:idle_compact_floor_tokens)
+    case Cultivar.Compact.last_call(events) do
+      %{size: size} -> size > Cultivar.Config.get(:idle_compact_floor_tokens)
       nil -> false
     end
   end
@@ -177,8 +177,8 @@ defmodule Molt.Loop do
   since the timer fired it does nothing.
   """
   def idle_compact(log) do
-    events = Molt.Log.read(log)
-    if idle?(events) and idle_due?(events), do: Molt.Compact.perform(log, events, trigger: "idle")
+    events = Cultivar.Log.read(log)
+    if idle?(events) and idle_due?(events), do: Cultivar.Compact.perform(log, events, trigger: "idle")
     :ok
   end
 
@@ -187,10 +187,10 @@ defmodule Molt.Loop do
   defp schedule_idle(state, events) do
     current = Map.get(state, :idle_timer)
 
-    with true <- Molt.Config.get(:idle_compact),
-         %{started_ms: started} <- Molt.Compact.last_call(events),
+    with true <- Cultivar.Config.get(:idle_compact),
+         %{started_ms: started} <- Cultivar.Compact.last_call(events),
          elapsed = System.os_time(:millisecond) - started,
-         true <- elapsed < Molt.Config.get(:cache_ttl_ms),
+         true <- elapsed < Cultivar.Config.get(:cache_ttl_ms),
          true <- idle_due?(events) do
       case current do
         {_, ^started} ->
@@ -198,7 +198,7 @@ defmodule Molt.Loop do
 
         _ ->
           cancel_idle(state)
-          delay = max(0, Molt.Config.get(:cache_ttl_ms) - Molt.Config.get(:idle_compact_margin_ms) - elapsed)
+          delay = max(0, Cultivar.Config.get(:cache_ttl_ms) - Cultivar.Config.get(:idle_compact_margin_ms) - elapsed)
           Map.put(state, :idle_timer, {Process.send_after(self(), {:idle_compact, started}, delay), started})
       end
     else
@@ -213,23 +213,23 @@ defmodule Molt.Loop do
 
   # Between turns. After a code change the state is rebuilt by the current code,
   # so an old state shape never meets new code for long.
-  defp boundary(%{task: nil, stale: true} = state), do: maybe_start(%{Molt.Loop.fresh(state.log) | crashes: state.crashes})
+  defp boundary(%{task: nil, stale: true} = state), do: maybe_start(%{Cultivar.Loop.fresh(state.log) | crashes: state.crashes})
   defp boundary(state), do: maybe_start(state)
 
   # Nothing is running here. If something is pending, run a turn. If not, this is
   # the end of a turn (or an idle loop): deliver the follow-ups, which makes
   # something pending, and start the next turn.
   defp maybe_start(%{task: nil} = state) do
-    events = Molt.Log.read(state.log)
+    events = Cultivar.Log.read(state.log)
 
     cond do
-      pending?(events) or Molt.Compact.requested?(events) ->
+      pending?(events) or Cultivar.Compact.requested?(events) ->
         state = cancel_idle(state)
-        %{state | task: Task.Supervisor.async_nolink(Molt.Tasks, Molt.Loop, :step, [state.log, 0])}
+        %{state | task: Task.Supervisor.async_nolink(Cultivar.Tasks, Cultivar.Loop, :step, [state.log, 0])}
 
       (queued = undelivered(events)) != [] ->
         # In order. A duplicate means it was delivered already: harmless.
-        for event <- queued, do: Molt.Log.append(delivery(event))
+        for event <- queued, do: Cultivar.Log.append(delivery(event))
         maybe_start(state)
 
       true ->
@@ -248,18 +248,18 @@ defmodule Molt.Loop do
   loaded version of this code. That is how a turn carries on after it promotes.
   """
   def step(log, n) do
-    events = Molt.Log.read(log)
+    events = Cultivar.Log.read(log)
     deferred = deferred(events)
 
     cond do
-      n >= Molt.Config.get(:max_steps_per_turn) ->
+      n >= Cultivar.Config.get(:max_steps_per_turn) ->
         finish(log, "error", %{"reason" => "step limit reached"})
 
       # A reply cut off at the output limit may hold an incomplete eval call: nothing in it is run. Its evals
       # are answered with a failed result (this also covers a cut-off reply that arrived from a canary, or after a crash).
       (cut = unanswered_cut_off(events)) != [] ->
         for eval <- cut, do: record(log, eval, %{"ok" => false, "output" => "", "error" => "not run. Your reply was cut off at the output limit, so this call may be incomplete and nothing in the reply was run."})
-        Molt.Loop.step(log, n)
+        Cultivar.Loop.step(log, n)
 
       deferred ->
         # Written down first, so a crash from here on marks them interrupted and never runs them twice.
@@ -268,9 +268,9 @@ defmodule Molt.Loop do
 
       # A safe point: nothing is running and every reply has its results. It is also the only place a
       # request made from inside an eval can be performed, since that eval's own turn is this task.
-      Molt.Compact.requested?(events) ->
-        Molt.Compact.perform(log, repair(log, events), trigger: "request")
-        Molt.Loop.step(log, n)
+      Cultivar.Compact.requested?(events) ->
+        Cultivar.Compact.perform(log, repair(log, events), trigger: "request")
+        Cultivar.Loop.step(log, n)
 
       not pending?(events) ->
         :ok
@@ -280,9 +280,9 @@ defmodule Molt.Loop do
 
         if cut_off_twice?(events) do
           # The note after the first cut-off asked for a shorter reply, and the next one was cut off too: stop here, so it cannot loop.
-          finish(log, "error", %{"reason" => "the model's reply was cut off at the output limit (#{Molt.Config.get(:max_output_tokens) || "the provider's default"} tokens) twice in a row, even after being asked to continue more briefly; the turn ended. Nothing in either reply was run."})
+          finish(log, "error", %{"reason" => "the model's reply was cut off at the output limit (#{Cultivar.Config.get(:max_output_tokens) || "the provider's default"} tokens) twice in a row, even after being asked to continue more briefly; the turn ended. Nothing in either reply was run."})
         else
-          events = if Molt.Compact.size_due?(events), do: compact(log, events, "size"), else: events
+          events = if Cultivar.Compact.size_due?(events), do: compact(log, events, "size"), else: events
           think(log, events, n, false)
         end
     end
@@ -308,7 +308,7 @@ defmodule Molt.Loop do
         _ = last
         # A message after either of them (even after the error) is new input, to which a call is right.
         after_previous = events |> Enum.drop_while(&(&1["id"] != previous["id"])) |> Enum.drop(1)
-        not Enum.any?(after_previous, &Molt.Event.wake?/1)
+        not Enum.any?(after_previous, &Cultivar.Event.wake?/1)
 
       _ ->
         false
@@ -317,31 +317,31 @@ defmodule Molt.Loop do
 
   # Compacts, then returns the log as it is now. Whatever happened is in the log.
   defp compact(log, events, trigger) do
-    Molt.Compact.perform(log, events, trigger: trigger)
-    Molt.Log.read(log)
+    Cultivar.Compact.perform(log, events, trigger: trigger)
+    Cultivar.Log.read(log)
   end
 
   defp think(log, events, n, retried?) do
     seen = List.last(events)["id"]
     started = System.os_time(:millisecond)
 
-    case Molt.Model.complete(Molt.Context.build(log, events)) do
+    case Cultivar.Model.complete(Cultivar.Context.build(log, events)) do
       {:ok, reply} ->
         # When the call began: the prompt cache's lifetime for what it read or wrote counts from here.
         extra = Map.put(reply.extra, "call_started_ms", started)
         append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => extra})
         cond do
           # Nothing from a cut-off reply is run; `step` answers its evals and carries on (or ends the turn if this is the second).
-          Molt.Model.truncated?(reply.extra) -> Molt.Loop.step(log, n + 1)
+          Cultivar.Model.truncated?(reply.extra) -> Cultivar.Loop.step(log, n + 1)
           reply.evals == [] -> :ok
           true -> run(log, reply.evals, events, n)
         end
 
       # The prompt did not fit: compact and try once more.
       {:error, reason} ->
-        if not retried? and Molt.Compact.too_long?(reason) do
-          case Molt.Compact.perform(log, events, trigger: "too_long") do
-            {:ok, _} -> think(log, Molt.Log.read(log), n, true)
+        if not retried? and Cultivar.Compact.too_long?(reason) do
+          case Cultivar.Compact.perform(log, events, trigger: "too_long") do
+            {:ok, _} -> think(log, Cultivar.Log.read(log), n, true)
             {:skipped, why} -> finish(log, "error", %{"reason" => "the prompt is too long and it could not be compacted (#{why}): " <> inspect(reason, limit: 50, printable_limit: 500), "seen" => seen})
           end
         else
@@ -354,7 +354,7 @@ defmodule Molt.Loop do
   # the promoter has already written its result and the model's next reply to
   # the log, so the rest are left alone and the next step picks up from there.
   defp run(log, evals, events, n) do
-    tainted = Molt.Trust.tainted?(events)
+    tainted = Cultivar.Trust.tainted?(events)
 
     Enum.reduce_while(evals, :ok, fn eval, _ ->
       case evaluate(log, eval, tainted) do
@@ -363,7 +363,7 @@ defmodule Molt.Loop do
       end
     end)
 
-    Molt.Loop.step(log, n + 1)
+    Cultivar.Loop.step(log, n + 1)
   end
 
   # The last reply, if it came from a canary and its evals have not been started.
@@ -387,11 +387,11 @@ defmodule Molt.Loop do
 
   defp evaluate(log, eval, false) do
     timeout = if is_integer(eval["timeout_s"]), do: eval["timeout_s"] * 1_000, else: nil
-    Molt.Eval.run(eval["code"], timeout: timeout, turn: %{log: log, eval_id: eval["id"]})
+    Cultivar.Eval.run(eval["code"], timeout: timeout, turn: %{log: log, eval_id: eval["id"]})
   end
 
   defp record(log, eval, result) do
-    append(log, "eval", "eval_result", Map.merge(result, %{"id" => eval["id"], "text" => Molt.Eval.render(result)}))
+    append(log, "eval", "eval_result", Map.merge(result, %{"id" => eval["id"], "text" => Cultivar.Eval.render(result)}))
     :ok
   end
 
@@ -413,21 +413,21 @@ defmodule Molt.Loop do
       _ ->
         interrupted = %{"ok" => false, "output" => "", "error" => "interrupted before it finished; its effects are unknown"}
         for eval <- open, do: record(log, eval, interrupted)
-        Molt.Log.read(log)
+        Cultivar.Log.read(log)
     end
   end
 
   # Ends a turn without a final reply. `seen` marks what the turn had read.
   defp finish(log, type, body) do
-    body = Map.put_new_lazy(body, "seen", fn -> List.last(Molt.Log.read(log))["id"] end)
+    body = Map.put_new_lazy(body, "seen", fn -> List.last(Cultivar.Log.read(log))["id"] end)
     append(log, "loop", type, body)
     # If this follows a code change, the conversation that made the change should hear about it.
-    if type == "error", do: Molt.Promoter.report_failure(log, body["reason"])
+    if type == "error", do: Cultivar.Promoter.report_failure(log, body["reason"])
     :ok
   end
 
   defp append(log, source, type, body, attrs \\ %{}) do
-    {:ok, event} = Molt.Log.append(Molt.Event.new(log, source, type, body, attrs))
+    {:ok, event} = Cultivar.Log.append(Cultivar.Event.new(log, source, type, body, attrs))
     event
   end
 end

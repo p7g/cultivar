@@ -1,8 +1,15 @@
-# molt
+# cultivar
 
 A contained personal agent, built on Elixir and the BEAM, that can improve its
 own body through a tested promotion path. See [DESIGN.md](DESIGN.md) for the
 reasoning.
+
+It was called molt until December 2026. To move an existing install: stop it,
+`mv ~/.molt ~/.cultivar`, rename any `MOLT_*` settings to `CULTIVAR_*`, and
+start it again with `kernel/run.sh`. The conversation logs in `data/` carry
+over. The rename changes every module and the application's name, so it cannot
+be promoted into a running node; `kernel/run.sh` refuses to start while old
+settings or `~/.molt` are still in place.
 
 It has one tool (eval), one interface (a plain-text console) and no
 dependencies. Around it sits a small kernel the agent cannot change: a gateway
@@ -19,8 +26,8 @@ restarts it from the last good commit.
 ## Run it
 
 ```sh
-mkdir -p ~/.molt && chmod 700 ~/.molt
-printf '%s' 'your-api-key' > ~/.molt/anthropic_key && chmod 600 ~/.molt/anthropic_key
+mkdir -p ~/.cultivar && chmod 700 ~/.cultivar
+printf '%s' 'your-api-key' > ~/.cultivar/anthropic_key && chmod 600 ~/.cultivar/anthropic_key
 kernel/run.sh
 ```
 
@@ -73,7 +80,7 @@ Events in a conversation log: `message` and `event` (wake the loop), `queued`
 Without a sandbox (macOS, or Linux without bubblewrap):
 
 ```sh
-MOLT_SANDBOX=off kernel/run.sh
+CULTIVAR_SANDBOX=off kernel/run.sh
 ```
 
 There is no silent fallback. If bubblewrap is missing and you have not said
@@ -81,7 +88,7 @@ There is no silent fallback. If bubblewrap is missing and you have not said
 of the node's environment, but nothing stops the node from reading the key file
 or using the network.
 
-To try it with no model and no key: `MOLT_BACKEND=fake kernel/run.sh`. The
+To try it with no model and no key: `CULTIVAR_BACKEND=fake kernel/run.sh`. The
 "model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
 
 ### Using DeepSeek (or another Chat Completions API)
@@ -90,8 +97,8 @@ Give the gateway the provider's key and base URL, and tell the node to use the
 `openai` backend:
 
 ```sh
-printf '%s' 'your-deepseek-key' > ~/.molt/openai_key && chmod 600 ~/.molt/openai_key
-MOLT_GATEWAY_OPENAI_UPSTREAM=https://api.deepseek.com MOLT_BACKEND=openai MOLT_MODEL_ID=deepseek-flash kernel/run.sh
+printf '%s' 'your-deepseek-key' > ~/.cultivar/openai_key && chmod 600 ~/.cultivar/openai_key
+CULTIVAR_GATEWAY_OPENAI_UPSTREAM=https://api.deepseek.com CULTIVAR_BACKEND=openai CULTIVAR_MODEL_ID=deepseek-flash kernel/run.sh
 ```
 
 The node posts to `/chat/completions` on the gateway's socket and sends no
@@ -106,22 +113,22 @@ replay, so start a new one after switching.
 Nodes on different machines can be joined, so that a process on one can call a
 process on another. Each node still has no network: `kernel/link.exs` carries
 the traffic across the sandbox boundary, to the machines you list and no
-others. On every machine, put the same shared secret in `~/.molt/cookie`
+others. On every machine, put the same shared secret in `~/.cultivar/cookie`
 (letters, digits, `-` and `_`; readable only by you), then start each one with
 its own name, the address the others reach it at, and the others' addresses:
 
 ```sh
 # on the machine called mac
-MOLT_CLUSTER_NAME=mac MOLT_CLUSTER_LISTEN=100.64.0.1:9100 \
-MOLT_CLUSTER_PEERS=vps=100.64.0.2:9100,desk=100.64.0.3:9100 kernel/run.sh
+CULTIVAR_CLUSTER_NAME=mac CULTIVAR_CLUSTER_LISTEN=100.64.0.1:9100 \
+CULTIVAR_CLUSTER_PEERS=vps=100.64.0.2:9100,desk=100.64.0.3:9100 kernel/run.sh
 ```
 
-The node is then `molt@mac.molt`, and its peers `molt@vps.molt` and
-`molt@desk.molt`. Use addresses on a private network between the machines,
+The node is then `cultivar@mac.cultivar`, and its peers `cultivar@vps.cultivar` and
+`cultivar@desk.cultivar`. Use addresses on a private network between the machines,
 such as a tailnet, and let only those machines reach the port: connected nodes
 can run code on each other, so every machine in the list is trusted as much as
 this one. So far this is the plumbing only. Nodes can be connected and can call
-each other, but molt does not yet place logs on nodes or carry a promotion
+each other, but cultivar does not yet place logs on nodes or carry a promotion
 from one node to the rest.
 
 ## Where things live
@@ -129,7 +136,7 @@ from one node to the rest.
 
 | Place | What | Who can touch it |
 | --- | --- | --- |
-| `~/.molt/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
+| `~/.cultivar/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
 | `kernel/`, `mix.exs`, `.github/` | gateway, sandbox, watchdog, smoke test, invariants, CI | you; read-only to the node |
 | everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
@@ -145,50 +152,50 @@ For the node (passed into the sandbox):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MOLT_BACKEND` | `anthropic` | `anthropic`, `openai` (APIs that follow OpenAI's Chat Completions, such as DeepSeek) or `fake` |
-| `MOLT_MODEL_ID` | `claude-sonnet-5-5` | model to call; for DeepSeek, `deepseek-flash` |
-| `MOLT_API_BASE` | `https://api.anthropic.com`, or `https://api.openai.com/v1` with the `openai` backend | where to connect when there is no gateway |
-| `MOLT_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
-| `MOLT_DATA` | `<checkout>/data` | data directory |
-| `MOLT_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
-| `MOLT_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A number of tokens is the threshold, except that it is never above 90% of a window that is known (so with the default and no window known it is 300000; a "prompt is too long" error compacts with a reduced request, and one that states the maximum teaches the window). A share is taken of the window, and only a share with an unknown window falls back to 100000 tokens, logged once per model. `/context` shows the figures. Replaces `MOLT_COMPACT_AT_TOKENS`, which is no longer read |
-| `MOLT_WINDOW_RETRY_MS` | `300000` | how long after a failed question to the gateway about the window (no connection, a timeout, a 503 ...) it may be asked again; never on every call. An answer (a figure, a 404, a null) is asked for once |
-| `MOLT_CONTEXT_WINDOW` | unset | the model's context window in tokens. Overrides what the provider says. Without it the node asks the gateway (`GET /v1/models/MODEL`, once per model once it has answered, `anthropic` backend only), remembers the answer in `data/context_windows.json`, and otherwise learns it from a "prompt is too long: N tokens > M maximum" error |
-| `MOLT_COMPACT_KEEP_TOKENS` | `20000` | how much of the newest conversation stays verbatim when compacting (estimated at 4 characters per token) |
-| `MOLT_CACHE_TTL` | `5m` | how long the Anthropic prompt cache keeps what it stores: `5m` or `1h`. With `1h` every cache breakpoint asks for `ttl: 1h` (cache writes cost more) |
-| `MOLT_IDLE_COMPACT` | `on` with `MOLT_CACHE_TTL=1h` (not for the `openai` backend), else `off` | `on` or `off`: a loop that has gone quiet compacts a little before the cache would expire, so the summary call still reads the old prefix at the cached price |
-| `MOLT_IDLE_COMPACT_MARGIN_MS` | `120000` | how long before the cache lifetime ends (counted from the start of the last model call) the idle timer fires |
-| `MOLT_IDLE_COMPACT_FLOOR_TOKENS` | `30000` | idle compaction only happens if the last reported context size is above this |
-| `MOLT_EVAL_TIMEOUT_MS` | `300000` | default time limit for an eval |
-| `MOLT_EVAL_MAX_HEAP_MB` | `512` | memory limit for an eval |
+| `CULTIVAR_BACKEND` | `anthropic` | `anthropic`, `openai` (APIs that follow OpenAI's Chat Completions, such as DeepSeek) or `fake` |
+| `CULTIVAR_MODEL_ID` | `claude-sonnet-5-5` | model to call; for DeepSeek, `deepseek-flash` |
+| `CULTIVAR_API_BASE` | `https://api.anthropic.com`, or `https://api.openai.com/v1` with the `openai` backend | where to connect when there is no gateway |
+| `CULTIVAR_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
+| `CULTIVAR_DATA` | `<checkout>/data` | data directory |
+| `CULTIVAR_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
+| `CULTIVAR_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A number of tokens is the threshold, except that it is never above 90% of a window that is known (so with the default and no window known it is 300000; a "prompt is too long" error compacts with a reduced request, and one that states the maximum teaches the window). A share is taken of the window, and only a share with an unknown window falls back to 100000 tokens, logged once per model. `/context` shows the figures. Replaces `CULTIVAR_COMPACT_AT_TOKENS`, which is no longer read |
+| `CULTIVAR_WINDOW_RETRY_MS` | `300000` | how long after a failed question to the gateway about the window (no connection, a timeout, a 503 ...) it may be asked again; never on every call. An answer (a figure, a 404, a null) is asked for once |
+| `CULTIVAR_CONTEXT_WINDOW` | unset | the model's context window in tokens. Overrides what the provider says. Without it the node asks the gateway (`GET /v1/models/MODEL`, once per model once it has answered, `anthropic` backend only), remembers the answer in `data/context_windows.json`, and otherwise learns it from a "prompt is too long: N tokens > M maximum" error |
+| `CULTIVAR_COMPACT_KEEP_TOKENS` | `20000` | how much of the newest conversation stays verbatim when compacting (estimated at 4 characters per token) |
+| `CULTIVAR_CACHE_TTL` | `5m` | how long the Anthropic prompt cache keeps what it stores: `5m` or `1h`. With `1h` every cache breakpoint asks for `ttl: 1h` (cache writes cost more) |
+| `CULTIVAR_IDLE_COMPACT` | `on` with `CULTIVAR_CACHE_TTL=1h` (not for the `openai` backend), else `off` | `on` or `off`: a loop that has gone quiet compacts a little before the cache would expire, so the summary call still reads the old prefix at the cached price |
+| `CULTIVAR_IDLE_COMPACT_MARGIN_MS` | `120000` | how long before the cache lifetime ends (counted from the start of the last model call) the idle timer fires |
+| `CULTIVAR_IDLE_COMPACT_FLOOR_TOKENS` | `30000` | idle compaction only happens if the last reported context size is above this |
+| `CULTIVAR_EVAL_TIMEOUT_MS` | `300000` | default time limit for an eval |
+| `CULTIVAR_EVAL_MAX_HEAP_MB` | `512` | memory limit for an eval |
 
 For the kernel (never passed to the node):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MOLT_STATE` | `~/.molt` | the gateway's directory; must be outside the checkout |
-| `ANTHROPIC_API_KEY` | unset | the Anthropic key, if not in `$MOLT_STATE/anthropic_key` |
-| `MOLT_GATEWAY_OPENAI_KEY` | unset | the key for an OpenAI-style provider, if not in `$MOLT_STATE/openai_key` |
-| `MOLT_GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com/v1` | base URL for Chat Completions calls; for DeepSeek, `https://api.deepseek.com` |
-| `MOLT_GATEWAY_CALLS_PER_HOUR` | `200` | model calls allowed per hour |
-| `MOLT_GATEWAY_TOKENS_PER_DAY` | no limit | input plus output tokens allowed per day |
-| `MOLT_GATEWAY_MODELS` | any | comma-separated model ids the node may use |
-| `MOLT_GATEWAY_TOOLS` | none | kinds of provider-run tool the node may ask for, such as `web_search,web_fetch`. By default the gateway refuses every tool the provider would run itself, because it is a way out of the sandbox |
-| `MOLT_GATEWAY_BETAS` | none | `anthropic-beta` values the node may send |
-| `MOLT_GATEWAY_FIELDS` | none | extra top-level request fields the node may send, beyond the ones the gateway knows |
-| `MOLT_CLUSTER_NAME` | unset | this node's name in a cluster, such as `mac`. Setting it turns the cluster on |
-| `MOLT_CLUSTER_LISTEN` | none | `address:port` the other machines connect to. An address of this machine, not a name and not `0.0.0.0` |
-| `MOLT_CLUSTER_PEERS` | none | the other machines, as `name=host:port,name=host:port`. The node is told the names only |
-| `MOLT_NODE_TICK` | `20` | seconds, roughly, before a peer that has gone silent is noticed |
-| `MOLT_NODE_NAME` | unset | this node's name for the body's cluster code, such as `a` (the Erlang node is `molt@a.molt`). Setting it turns it on |
-| `MOLT_NODE_PEERS` | none | the other nodes' names, comma-separated |
-| `MOLT_CLUSTER_RETRY_MS` | `5000` | how often missing peers are connected again |
-| `MOLT_CLUSTER_CALL_MS` | `5000` | time limit of a call to another node |
-| `MOLT_CLUSTER_LOCK_MS` | `300000` | how long a promotion waits for the cluster's promotion lock |
-| `MOLT_CLUSTER_ADOPT_MS` | `600000` | how long the promoting node waits for one peer to check and load a commit |
-| `MOLT_CLUSTER_SYNC_MS` | `60000` | how often a node compares its commit with every connected peer's |
-| `MOLT_SANDBOX` | `on` | `on` or `off` |
-| `MOLT_SANDBOX_RO` | none | extra read-only directories, `:`-separated; needed if your Elixir comes from shims under your home directory, e.g. `$HOME/.asdf` |
+| `CULTIVAR_STATE` | `~/.cultivar` | the gateway's directory; must be outside the checkout |
+| `ANTHROPIC_API_KEY` | unset | the Anthropic key, if not in `$CULTIVAR_STATE/anthropic_key` |
+| `CULTIVAR_GATEWAY_OPENAI_KEY` | unset | the key for an OpenAI-style provider, if not in `$CULTIVAR_STATE/openai_key` |
+| `CULTIVAR_GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com/v1` | base URL for Chat Completions calls; for DeepSeek, `https://api.deepseek.com` |
+| `CULTIVAR_GATEWAY_CALLS_PER_HOUR` | `200` | model calls allowed per hour |
+| `CULTIVAR_GATEWAY_TOKENS_PER_DAY` | no limit | input plus output tokens allowed per day |
+| `CULTIVAR_GATEWAY_MODELS` | any | comma-separated model ids the node may use |
+| `CULTIVAR_GATEWAY_TOOLS` | none | kinds of provider-run tool the node may ask for, such as `web_search,web_fetch`. By default the gateway refuses every tool the provider would run itself, because it is a way out of the sandbox |
+| `CULTIVAR_GATEWAY_BETAS` | none | `anthropic-beta` values the node may send |
+| `CULTIVAR_GATEWAY_FIELDS` | none | extra top-level request fields the node may send, beyond the ones the gateway knows |
+| `CULTIVAR_CLUSTER_NAME` | unset | this node's name in a cluster, such as `mac`. Setting it turns the cluster on |
+| `CULTIVAR_CLUSTER_LISTEN` | none | `address:port` the other machines connect to. An address of this machine, not a name and not `0.0.0.0` |
+| `CULTIVAR_CLUSTER_PEERS` | none | the other machines, as `name=host:port,name=host:port`. The node is told the names only |
+| `CULTIVAR_NODE_TICK` | `20` | seconds, roughly, before a peer that has gone silent is noticed |
+| `CULTIVAR_NODE_NAME` | unset | this node's name for the body's cluster code, such as `a` (the Erlang node is `cultivar@a.cultivar`). Setting it turns it on |
+| `CULTIVAR_NODE_PEERS` | none | the other nodes' names, comma-separated |
+| `CULTIVAR_CLUSTER_RETRY_MS` | `5000` | how often missing peers are connected again |
+| `CULTIVAR_CLUSTER_CALL_MS` | `5000` | time limit of a call to another node |
+| `CULTIVAR_CLUSTER_LOCK_MS` | `300000` | how long a promotion waits for the cluster's promotion lock |
+| `CULTIVAR_CLUSTER_ADOPT_MS` | `600000` | how long the promoting node waits for one peer to check and load a commit |
+| `CULTIVAR_CLUSTER_SYNC_MS` | `60000` | how often a node compares its commit with every connected peer's |
+| `CULTIVAR_SANDBOX` | `on` | `on` or `off` |
+| `CULTIVAR_SANDBOX_RO` | none | extra read-only directories, `:`-separated; needed if your Elixir comes from shims under your home directory, e.g. `$HOME/.asdf` |
 
 ## Tests
 
@@ -205,8 +212,8 @@ gateway process each and take about 17 of those 26 seconds. A promotion cannot
 change the gateway, so it runs the suite with `--exclude kernel`; the one gateway
 test about the node's own requests (`test/gateway_contract_test.exs`) is not tagged
 and runs every time. Tests do not sleep to wait for something to start: a turn is
-held open with the fake model's `hold: <key>` and let go with `Molt.Model.Fake.release/1`,
-and the pause before a model call is retried is `attempt² * MOLT_RETRY_BASE_MS`
+held open with the fake model's `hold: <key>` and let go with `Cultivar.Model.Fake.release/1`,
+and the pause before a model call is retried is `attempt² * CULTIVAR_RETRY_BASE_MS`
 (2000 by default, 5 in the suite). The time of each phase of a promotion (commit, smoke, tests, canary, load and
 total, in ms) is in `data/last_promotion.json` under `timings_ms`.
 
@@ -244,12 +251,12 @@ mix test --only acceptance    # no sandbox needed
 
 The sandbox and cluster jobs install `bubblewrap`, allow unprivileged user
 namespaces and do not run as root. They also point `TMPDIR` at a directory under
-`/home` and `HOME` at `/tmp/molt-ci-home`: the sandbox test asserts that the real
+`/home` and `HOME` at `/tmp/cultivar-ci-home`: the sandbox test asserts that the real
 home directory does not exist inside the sandbox, but a toolchain installed under
 `/home/runner` makes bwrap create that directory there (empty), so the test would
 fail for a reason that is about the runner. When a job fails, the test output is
 uploaded as an artifact for five days; the cluster job also uploads the log files
-of its nodes (`MOLT_TEST_KEEP=1`), chosen by an allow-list of `*.log` and
+of its nodes (`CULTIVAR_TEST_KEEP=1`), chosen by an allow-list of `*.log` and
 `*.jsonl` paths that leaves out `cookie` and key files. The sandbox and
 acceptance tests delete their scratch directories when they end, so only their
 test output is kept.
@@ -258,7 +265,7 @@ test output is kept.
 
 ```
 kernel/     frozen: run.sh, gateway, sandbox, link, watchdog, smoke test, invariants.
-lib/molt/   the body: everything the agent can rewrite.
+lib/cultivar/   the body: everything the agent can rewrite.
 priv/       the system prompt.
 test/       unit, acceptance and sandbox tests.
 ```

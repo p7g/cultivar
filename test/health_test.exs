@@ -1,9 +1,9 @@
-defmodule Molt.HealthTest do
+defmodule Cultivar.HealthTest do
   use ExUnit.Case
 
   test "passes on a working node, without calling the model" do
-    used = Molt.Budget.used()
-    assert Molt.Health.check() == :ok
-    assert Molt.Budget.used() == used
+    used = Cultivar.Budget.used()
+    assert Cultivar.Health.check() == :ok
+    assert Cultivar.Budget.used() == used
   end
 end

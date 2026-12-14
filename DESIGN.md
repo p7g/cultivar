@@ -1,6 +1,6 @@
-# molt: design
+# cultivar: design
 
-molt is a personal agent that runs as a long-lived service on its owner's
+cultivar is a personal agent that runs as a long-lived service on its owner's
 machine, built on Elixir and the BEAM. It is inspired by Pi (pi.dev): a small
 core, one way to act, and an agent that grows its own tools.
 
@@ -9,7 +9,7 @@ It is the context for anyone, human or model, who picks the project up.
 
 ## The idea
 
-molt is meant to be an agent you can leave running: one that holds many
+cultivar is meant to be an agent you can leave running: one that holds many
 conversations, reads things its owner did not write, and stays contained while
 it does. What it is for, in order:
 
@@ -26,10 +26,13 @@ it does. What it is for, in order:
    this: the agent can draft a change to it, but only the owner can apply one.
 
 The third point is a means, not the goal. It saves the owner from writing every
-module by hand, and it is how most of molt's body has been built so far: the
-owner describes a problem, molt builds, tests and promotes the fix. Open-ended
+module by hand, and it is how most of cultivar's body has been built so far: the
+owner describes a problem, cultivar builds, tests and promotes the fix. Open-ended
 self-modification, where the agent reshapes itself with less supervision, is
-explored in a separate project, kudzu. molt stays conservative about it.
+explored in a separate project, kudzu. cultivar stays conservative about it.
+The name says the same: a cultivar is a plant that keeps growing, in a form a
+person selected and keeps tending. (The project was called molt until December
+2026.)
 
 The BEAM was chosen because it is good at surviving mistakes, its own and the
 agent's:
@@ -48,7 +51,7 @@ not "repair in place".
 ## Principles
 
 1. **Put the design effort where change is hard.** The body can be improved
-   later, by the owner or by molt. The boundary, the log format and the
+   later, by the owner or by cultivar. The boundary, the log format and the
    recovery path cannot easily be fixed from inside, so they get the care.
 2. **All state is plain data on disk.** Code can only be swapped safely if
    nothing important lives in the code's own memory. Any process can be killed
@@ -69,25 +72,25 @@ not "repair in place".
 
 | Module | Job |
 | --- | --- |
-| `Molt.Log` | Append-only event files. All state. |
-| `Molt.Event` | The event envelope. |
-| `Molt.Router` | Decides which log an event belongs to, and makes sure a loop is running for it. |
-| `Molt.Loop` | One per log. Reads the log, calls the model, runs evals, appends results. |
-| `Molt.Context` | Builds the prompt from a log. The log is never rewritten; context is a view. Starts from the latest `compacted` event. |
-| `Molt.Compact` | Context compaction: where to cut, the mechanical facts, the summary request, and the triggers (request, size, too long, idle). |
-| `Molt.Model` | One function that calls a model. `Anthropic` and `Fake` backends. |
-| `Molt.Eval` | Runs code in a separate process with a timeout and a heap limit. |
-| `Molt.Promoter` | The only path by which the source changes. Serialised. |
-| `Molt.Canary` | Run in a fresh VM on new code: makes the promoting conversation's next model call. |
-| `Molt.Reload` | Compiles out of process, then swaps the changed modules into the running node in one atomic step. |
-| `Molt.Sh` | Runs external commands with a time limit. |
-| `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
-| `Molt.Budget` | Caps model calls per hour. |
-| `Molt.Health`, `Molt.Heartbeat` | Self-check, and the file the watchdog watches. |
-| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxxxxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/context`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
-| `Molt.Conversations` | Which logs are console conversations (`console` and ids of that form): new ids, listing, last activity, resolving a name or prefix. |
-| `Molt.Window` | The context window of a model and the one compaction threshold (`MOLT_COMPACT_AT`). Window from `MOLT_CONTEXT_WINDOW`, else the gateway (`GET /v1/models/MODEL`, asked once per model), else a "N tokens > M maximum" error; remembered in `data/context_windows.json`. A token threshold is capped at 90% of a known window; unknown window: 100000. |
-| `Molt.Notices` | The fixed `notices` log: notes for the owner that belong to no conversation, and which of them have been shown (derived from `notices_shown` events). |
+| `Cultivar.Log` | Append-only event files. All state. |
+| `Cultivar.Event` | The event envelope. |
+| `Cultivar.Router` | Decides which log an event belongs to, and makes sure a loop is running for it. |
+| `Cultivar.Loop` | One per log. Reads the log, calls the model, runs evals, appends results. |
+| `Cultivar.Context` | Builds the prompt from a log. The log is never rewritten; context is a view. Starts from the latest `compacted` event. |
+| `Cultivar.Compact` | Context compaction: where to cut, the mechanical facts, the summary request, and the triggers (request, size, too long, idle). |
+| `Cultivar.Model` | One function that calls a model. `Anthropic` and `Fake` backends. |
+| `Cultivar.Eval` | Runs code in a separate process with a timeout and a heap limit. |
+| `Cultivar.Promoter` | The only path by which the source changes. Serialised. |
+| `Cultivar.Canary` | Run in a fresh VM on new code: makes the promoting conversation's next model call. |
+| `Cultivar.Reload` | Compiles out of process, then swaps the changed modules into the running node in one atomic step. |
+| `Cultivar.Sh` | Runs external commands with a time limit. |
+| `Cultivar.Trust` | Which sources are trusted; whether a log is tainted. |
+| `Cultivar.Budget` | Caps model calls per hour. |
+| `Cultivar.Health`, `Cultivar.Heartbeat` | Self-check, and the file the watchdog watches. |
+| `Cultivar.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxxxxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/context`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
+| `Cultivar.Conversations` | Which logs are console conversations (`console` and ids of that form): new ids, listing, last activity, resolving a name or prefix. |
+| `Cultivar.Window` | The context window of a model and the one compaction threshold (`CULTIVAR_COMPACT_AT`). Window from `CULTIVAR_CONTEXT_WINDOW`, else the gateway (`GET /v1/models/MODEL`, asked once per model), else a "N tokens > M maximum" error; remembered in `data/context_windows.json`. A token threshold is capped at 90% of a known window; unknown window: 100000. |
+| `Cultivar.Notices` | The fixed `notices` log: notes for the owner that belong to no conversation, and which of them have been shown (derived from `notices_shown` events). |
 
 ### The kernel (outside the node, frozen)
 
@@ -111,8 +114,8 @@ them, by hand.
   any of that. So the gateway forwards a request only when every top-level
   field, tool, beta feature and content block is of a kind it lists, and
   refuses the rest, including kinds that do not exist yet. Only the owner can
-  widen the lists (`MOLT_GATEWAY_TOOLS`, `MOLT_GATEWAY_BETAS`,
-  `MOLT_GATEWAY_FIELDS`). What it sends upstream is the request as it read and
+  widen the lists (`CULTIVAR_GATEWAY_TOOLS`, `CULTIVAR_GATEWAY_BETAS`,
+  `CULTIVAR_GATEWAY_FIELDS`). What it sends upstream is the request as it read and
   checked it, encoded again, never the node's own bytes. The lists say what is
   known to be safe, not what is proven safe: a provider could give an allowed
   field a new meaning that reaches outside, and the gateway would not notice.
@@ -152,11 +155,11 @@ kernel. For scratch work the node has a private `/tmp` (memory only, emptied
 whenever the node restarts) and `data/home` as its home directory. Two socket files are the only ways across: the gateway's, for model
 calls, and the console's, for the owner. In a cluster there is also one socket
 file per peer, and one the node listens on, which only the link uses. The gateway's state directory
-(`~/.molt` by default) holds the key, the budget counters and the usage log,
+(`~/.cultivar` by default) holds the key, the budget counters and the usage log,
 and is not visible inside at all. Data can still leave through the sockets: to
 the model provider in prompts, and to the owner through the console.
 
-The sandbox is bubblewrap, so it exists on Linux only. With `MOLT_SANDBOX=off`
+The sandbox is bubblewrap, so it exists on Linux only. With `CULTIVAR_SANDBOX=off`
 (on macOS, for example) the key is still kept out of the node's environment,
 but nothing stops the node reading the key file or using the network.
 
@@ -191,7 +194,7 @@ of, and grows when someone thinks of another.
 - `extra` is an opaque slot. The model backend stores the provider's raw content
   blocks there so they can be sent back unchanged.
 
-The log stores molt's own message shapes, never a provider's wire format.
+The log stores cultivar's own message shapes, never a provider's wire format.
 Translation happens at the edge, in the model backend.
 
 Event types in use:
@@ -222,9 +225,9 @@ A message that arrives while a turn is running is *steering*: it is an ordinary
 kind: it waits until the turn has completely finished. It is a `queued` event
 whose body holds the text, and the same source rules apply as for any event.
 
-- A `queued` event is not shown to the model (`Molt.Context` skips it) and does
+- A `queued` event is not shown to the model (`Cultivar.Context` skips it) and does
   not make a loop pending, so `seen` means what it always meant. The canary
-  reads the log through the same `Molt.Context`, so it ignores queued events
+  reads the log through the same `Cultivar.Context`, so it ignores queued events
   too.
 - When the loop would otherwise go idle (nothing pending, so no deferred evals
   either), it appends one ordinary `message` for each undelivered queued event,
@@ -236,13 +239,13 @@ whose body holds the text, and the same source rules apply as for any event.
   to the queued event's id. Because a duplicate id is ignored, delivering twice
   after a crash does nothing. A crash part-way through leaves the rest to be
   delivered next time.
-- "Undelivered" is computed from the log alone (`Molt.Loop.undelivered/1`): a
+- "Undelivered" is computed from the log alone (`Cultivar.Loop.undelivered/1`): a
   queued event after the last `cancel`, with no message that has its delivery
   id. A `cancel` discards the queued events before it just by being later in the
   log; nothing else is written.
 - A loop with no turn running delivers a queued event at once, and a loop that
   starts (after a restart) with undelivered ones delivers them
-  (`Molt.Router.resume_all/0` counts them as work).
+  (`Cultivar.Router.resume_all/0` counts them as work).
 - A queued event counts for taint as soon as it is in the log, like any event,
   even though the model has not read it yet. That is the safe side.
 
@@ -250,7 +253,7 @@ whose body holds the text, and the same source rules apply as for any event.
 
 A log only grows, so a long conversation would exceed the model's window.
 Compaction is an event, never a rewrite: the log stays whole on disk, and
-`Molt.Context` builds a shorter view from it. Everything below is derivable from
+`Cultivar.Context` builds a shorter view from it. Everything below is derivable from
 the log alone, so the canary (which reads the log from disk) builds the identical view.
 
 - **The event.** `compacted` carries the summary, `covers` (the id of the last event
@@ -263,8 +266,8 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   the log and how to read it with eval. Then every event after the covered one, exactly
   as before: the model-experience order (`seen`) is computed over the whole log first
   and only then is the covered part dropped. `queued` events are unaffected.
-- **The cut.** `Molt.Compact.plan/2` walks back from the newest event until the keep
-  budget (`MOLT_COMPACT_KEEP_TOKENS`, estimated from characters) is used; the newest
+- **The cut.** `Cultivar.Compact.plan/2` walks back from the newest event until the keep
+  budget (`CULTIVAR_COMPACT_KEEP_TOKENS`, estimated from characters) is used; the newest
   message is always kept. It then moves the cut back to a clean place: events before it
   are a prefix of the view order, and no reply is separated from its eval results (a reply
   with a missing result is never covered). A cut in the middle of a turn is allowed. If
@@ -276,27 +279,27 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   items and next step. If the view already starts with a summary the model is asked to
   update it. A focus text is added to the instruction. A failed or empty summary call
   appends `compact_skipped` and the log carries on as it was.
-- **Triggers.** (1) A request: `/compact [focus]` or `Molt.Compact.request/1` from eval.
+- **Triggers.** (1) A request: `/compact [focus]` or `Cultivar.Compact.request/1` from eval.
   Both only append a `compact_request`, so a request from inside an eval cannot deadlock;
   the loop performs it between the steps of a turn, or at once when idle. (2) Size: before a
-  model call, if the last reported context size is above the threshold of `Molt.Window`: `MOLT_COMPACT_AT` (tokens, default 300000, or a share such as `70%`) against the model's context window.
-  `Molt.Model.context_size/1` gives one number for every backend. Only a size reported
+  model call, if the last reported context size is above the threshold of `Cultivar.Window`: `CULTIVAR_COMPACT_AT` (tokens, default 300000, or a share such as `70%`) against the model's context window.
+  `Cultivar.Model.context_size/1` gives one number for every backend. Only a size reported
   after the latest `compacted` or `compact_skipped` counts, so stale sizes and failed
   attempts do not repeat. (3) A model call that fails with "prompt too long": compact and
   retry once.
-- **Idle compaction.** The Anthropic cache keeps a prefix for a limited time (`MOLT_CACHE_TTL`,
+- **Idle compaction.** The Anthropic cache keeps a prefix for a limited time (`CULTIVAR_CACHE_TTL`,
   `5m` or `1h`, the same lifetime on every breakpoint). A summary call made while the old
   prefix is still cached costs a fraction of one made after it expired, and a conversation that
-  has gone quiet will expire. So, with `MOLT_IDLE_COMPACT` on (default: only with `1h`, never
+  has gone quiet will expire. So, with `CULTIVAR_IDLE_COMPACT` on (default: only with `1h`, never
   for the openai backend), a loop that goes idle sets a timer for `cache lifetime - margin`
-  (`MOLT_IDLE_COMPACT_MARGIN_MS`, default 2 minutes), counted from the start of its last model
+  (`CULTIVAR_IDLE_COMPACT_MARGIN_MS`, default 2 minutes), counted from the start of its last model
   call (recorded in `extra["call_started_ms"]` of the `assistant` event). When it fires, if the
   loop is still idle (no turn, request or follow-up) and the last reported size is above
-  `MOLT_IDLE_COMPACT_FLOOR_TOKENS` (default 30000), it compacts with trigger `idle`. The timer
+  `CULTIVAR_IDLE_COMPACT_FLOOR_TOKENS` (default 30000), it compacts with trigger `idle`. The timer
   lives in the process only, which is fine: a restarted loop rebuilds it from the log, and
   never for a call whose cache has already run out. A turn starting cancels it. Because the size
   counts only after the latest compaction attempt, it does not repeat until a new call reports.
-- **Taint.** The log is whole, so `Molt.Trust.tainted?/1` is unchanged by compaction.
+- **Taint.** The log is whole, so `Cultivar.Trust.tainted?/1` is unchanged by compaction.
 
 ## Loops and routing
 
@@ -304,7 +307,7 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   conversation, not a place in the middle of yours.
 - The log id is derived from a natural key of the source where there is one, for
   example `slack:workspace:channel:thread`. All derivation lives in
-  `Molt.Router.route/1`, the single place to change when the mapping stops being
+  `Cultivar.Router.route/1`, the single place to change when the mapping stops being
   one-to-one.
 - A loop wakes on log appends, not on console input. The console is one event
   source among many.
@@ -314,10 +317,10 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   attach a connection to an earlier one (only `console` and ids of that form can be
   attached: not `notices`, not tainted logs, not a job's log). Two connections may share one;
   the message carries a connection token in `extra` so the other connection can show it.
-  `Molt.Router.route/1` still maps the source `console` to the log `console` for events that name no
+  `Cultivar.Router.route/1` still maps the source `console` to the log `console` for events that name no
   log (the smoke test in the kernel relies on it); the console itself always names one.
   Notes for the owner that belong to no conversation (`cluster_diverged`, catch-up notes, a turn that failed
-  after a promotion) go to the log `notices`, where `Molt.Event.wake?/1` is false and the router starts no loop,
+  after a promotion) go to the log `notices`, where `Cultivar.Event.wake?/1` is false and the router starts no loop,
   so they cost no model call. "Shown" is a `notices_shown` event carrying the id of the last notice shown:
   the unseen ones are those after the furthest marker. `peer_promotion` notes stay with the promoting conversation.
 - A message that arrives mid-turn steers: the turn's next model call sees it, or
@@ -332,7 +335,7 @@ the log alone, so the canary (which reads the log from disk) builds the identica
 
 ## A cluster of nodes
 
-One molt can run as several nodes on several machines: the same body, one line
+One cultivar can run as several nodes on several machines: the same body, one line
 of self-made commits, with each conversation's loop running on the machine
 that suits it. The nodes are joined by Erlang's own distribution, so a process
 on one node can call or message a process on another as if it were local.
@@ -356,11 +359,11 @@ boundary without giving the node a network.
 - `kernel/link.exs` runs as two processes. The inside half joins the loopback
   addresses to socket files. The outside half is the only part with a network:
   it connects out only to the addresses in the owner's peer list
-  (`MOLT_CLUSTER_PEERS`), and accepts connections only from those hosts.
+  (`CULTIVAR_CLUSTER_PEERS`), and accepts connections only from those hosts.
 - The outside half runs as the owner with no sandbox, so it never connects to a
   path the node can change: the node could put a symbolic link there, to any
   socket the owner can reach. Its socket files are in its own directory
-  (`~/.molt/run`, read-only inside). Connections into the node are opened by the
+  (`~/.cultivar/run`, read-only inside). Connections into the node are opened by the
   inside half, which keeps a few open to `in.sock`; the outside half pairs each
   connection from a peer with one of them.
 - The link is a pipe, not a filter. It decides where connections may go and
@@ -372,14 +375,14 @@ boundary without giving the node a network.
   Without the sandbox (macOS) they must be added by hand, and the node there has
   a network of its own, so the peer list is not enforced. A cluster is only as
   closed as its sandboxes.
-- The cluster's shared secret (`~/.molt/cookie`) reaches the node as a file,
+- The cluster's shared secret (`~/.cultivar/cookie`) reaches the node as a file,
   never on a command line. It is not what keeps strangers out. The peer list,
   and the access rules of the network between the machines, are.
 
 Decisions taken, and who builds them:
 
-1. **One molt, not several.** One body and one line of commits for the whole
-   cluster. Built (`Molt.Cluster.Sync`): a promotion is made on one node, under
+1. **One cultivar, not several.** One body and one line of commits for the whole
+   cluster. Built (`Cultivar.Cluster.Sync`): a promotion is made on one node, under
    a cluster-wide lock (an Erlang `:global` lock, held by a small process with
    a lease). Afterwards the commit is offered to every peer as a git bundle;
    the peer checks it as a promotion is checked (descendant of its own commit,
@@ -388,7 +391,7 @@ Decisions taken, and who builds them:
    health check and tags `last-good`. A node that fails the new code stays on
    its old code and the promoting log gets a `peer_promotion` note saying why;
    nothing is forced back. When a peer connects (and every
-   `MOLT_CLUSTER_SYNC_MS`) the nodes compare commits: the one strictly ahead
+   `CULTIVAR_CLUSTER_SYNC_MS`) the nodes compare commits: the one strictly ahead
    offers its commits. If each has commits the other lacks, nothing changes
    and both write one `cluster_diverged` event to the `notices` log (which starts no
    turn, and which the console shows), which the owner has to reconcile. `promote` does not wait for the peers.
@@ -398,7 +401,7 @@ Decisions taken, and who builds them:
    should be trusted less does not belong in the peer list.
 3. **A log lives on one node.** A log's loop runs where the log is. Loops on
    different nodes work together by appending messages to each other's logs
-   (`Molt.Cluster.tell/3`, `ask/4`, `logs/0`). The receiving node sets the
+   (`Cultivar.Cluster.tell/3`, `ask/4`, `logs/0`). The receiving node sets the
    source: `node:NAME:LOG` when the sending log is clean, `node-tainted:NAME:LOG`
    when it has read untrusted content, which taints the receiving log like any
    untrusted source. `ask` does not return the reply of a tainted log to an
@@ -407,9 +410,9 @@ Decisions taken, and who builds them:
 4. **Keys and budgets stay per machine.** Each machine runs its own gateway.
 5. **Peers that go quiet.** A peer whose connection closes is noticed at once.
    One that goes silent (a sleeping laptop) is noticed after about
-   `MOLT_NODE_TICK` seconds (20 by default; Erlang's own default is 60). Nodes
-   do not reconnect on their own; `Molt.Cluster` retries the peer list every
-   `MOLT_CLUSTER_RETRY_MS`.
+   `CULTIVAR_NODE_TICK` seconds (20 by default; Erlang's own default is 60). Nodes
+   do not reconnect on their own; `Cultivar.Cluster` retries the peer list every
+   `CULTIVAR_CLUSTER_RETRY_MS`.
 
 Two things follow from how distribution works. A function that exists on only
 one node cannot be run on another, so calls between nodes should name a
@@ -422,11 +425,11 @@ calls to it wait for their timeout rather than failing at once.
 A model must never hold a lock while it thinks, so the lock covers only
 promotion.
 
-1. `Molt.Promoter.checkout/0` creates a git worktree on a new branch from HEAD.
-2. The loop edits files in the worktree and can run `Molt.Promoter.test/1`,
+1. `Cultivar.Promoter.checkout/0` creates a git worktree on a new branch from HEAD.
+2. The loop edits files in the worktree and can run `Cultivar.Promoter.test/1`,
    which runs the test suite in a fresh VM. Hot-loaded code is global to a node,
    so a change cannot be tried in the live one.
-3. `Molt.Promoter.promote/2` is serialised through one process. Before anything
+3. `Cultivar.Promoter.promote/2` is serialised through one process. Before anything
    in the live node changes, it:
    - commits the worktree;
    - refuses if the branch is not based on the current HEAD (the caller rebases
@@ -452,7 +455,7 @@ conversation failed, so the agent could no longer think.
 So the last check is a fresh VM on the new code that reads the promoting
 conversation, shows the model "the promotion succeeded" as the result of the
 eval that asked for it, and makes the model call the turn would make next
-(`Molt.Canary`). The call is the real one. Its reply is not thrown away: on
+(`Cultivar.Canary`). The call is the real one. Its reply is not thrown away: on
 success the promoter writes the result and the reply into the log.
 
 ### Promote behaves like exec
@@ -538,7 +541,7 @@ can do.
 - **No loop combines private data, untrusted content and a way to send data
   out.**
 - **Rules inside the node are conventions.** The trust gate is enforced by
-  `Molt.Loop` and the in-node budget by `Molt.Budget`, and a trusted loop could
+  `Cultivar.Loop` and the in-node budget by `Cultivar.Budget`, and a trusted loop could
   change either. The gate holds because a tainted loop cannot run code to change
   it; the gateway's budget is the real one.
 - **Eval results are trusted because eval sees only the sandbox.** Anything
@@ -552,7 +555,7 @@ can do.
 ## Dependencies
 
 A curated set is fixed from the start; adding or upgrading one is a kernel
-change. molt has none: HTTP is `:httpc`, JSON is the built-in `JSON` module,
+change. cultivar has none: HTTP is `:httpc`, JSON is the built-in `JSON` module,
 tests are ExUnit. Any that are added later are vendored, so builds need no
 network.
 
@@ -584,9 +587,9 @@ The model already knows Elixir. The prompt is mostly about its situation:
 Start small and add guidance only when the logs show a specific failure,
 recording the reason next to each addition.
 
-## What molt is expected to improve itself
+## What cultivar is expected to improve itself
 
-The body is meant to be developed mostly by molt itself, with the owner
+The body is meant to be developed mostly by cultivar itself, with the owner
 deciding what to work on and reading what was promoted. That is how the
 console's line handling, cut-off replies, faster promotions, the cluster's body
 and console conversations were built. These are the kinds of change it should
@@ -607,11 +610,11 @@ be able to make on its own, without a change to the kernel:
   they survive a restart like everything else.
 - **Scratch space per conversation** under `data/`, cleaned up when the
   conversation is done, instead of one shared `/tmp`.
-- **Finer taint rules** in `Molt.Trust`, for example counting each kind of
+- **Finer taint rules** in `Cultivar.Trust`, for example counting each kind of
   provider-run tool as trusted or not, where a kind not listed taints.
 
 Some changes need the owner, because they move the boundary: a dependency, a
 new way in or out of the sandbox (a web interface, a webhook, access to files
-outside the checkout), a wider gateway policy, or any change to `kernel/`. molt
+outside the checkout), a wider gateway policy, or any change to `kernel/`. cultivar
 can write and test such a change in a worktree, but the promoter refuses it, and
 the owner applies it by hand after reading it.

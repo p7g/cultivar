@@ -1,8 +1,8 @@
-defmodule Molt.Notices do
+defmodule Cultivar.Notices do
   @moduledoc """
   The `notices` log: notes for the owner that belong to no conversation (two nodes that have diverged, a catch-up
   note about a peer, a turn that failed after a promotion). An event here never starts a model turn: there is no loop
-  for this log (`Molt.Router` and `Molt.Event.wake?/1` leave it alone), so a notice costs no model call.
+  for this log (`Cultivar.Router` and `Cultivar.Event.wake?/1` leave it alone), so a notice costs no model call.
 
   What the owner has been shown is derived from the log: the console writes a `notices_shown` event
   (`body.through` is the id of the newest notice shown) when it has shown notices. `unseen/0` is every notice after
@@ -21,17 +21,17 @@ defmodule Molt.Notices do
   """
   def add(kind, text, extra_body \\ %{}, opts \\ []) do
     body = Map.merge(extra_body, %{"kind" => kind, "text" => text})
-    Molt.Log.append(Molt.Event.new(@log, "promoter", "event", body, %{"id" => opts[:id]}))
+    Cultivar.Log.append(Cultivar.Event.new(@log, "promoter", "event", body, %{"id" => opts[:id]}))
   end
 
   @doc "The notices (not the markers), oldest first."
-  def all, do: notices(Molt.Log.read(@log))
+  def all, do: notices(Cultivar.Log.read(@log))
 
   @doc "The newest `n` notices, oldest first."
   def recent(n \\ 20), do: all() |> Enum.take(-n)
 
   @doc "The notices the owner has not been shown yet, oldest first."
-  def unseen, do: unseen(Molt.Log.read(@log))
+  def unseen, do: unseen(Cultivar.Log.read(@log))
 
   @doc false
   def unseen(events) do
@@ -47,7 +47,7 @@ defmodule Molt.Notices do
 
   def mark_shown(shown) do
     through = List.last(shown)["id"]
-    Molt.Log.append(Molt.Event.new(@log, "console", @shown, %{"through" => through}, %{"id" => "shown-" <> through}))
+    Cultivar.Log.append(Cultivar.Event.new(@log, "console", @shown, %{"through" => through}, %{"id" => "shown-" <> through}))
     :ok
   end
 

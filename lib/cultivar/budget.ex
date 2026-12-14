@@ -1,7 +1,7 @@
-defmodule Molt.Budget do
+defmodule Cultivar.Budget do
   @moduledoc """
   Caps model calls per hour, because a system that can wake itself can spend
-  without bound. The cap is `:max_calls_per_hour` in `Molt.Config`.
+  without bound. The cap is `:max_calls_per_hour` in `Cultivar.Config`.
 
   This is an in-node convention. Real enforcement belongs in the gateway.
   """
@@ -16,7 +16,7 @@ defmodule Molt.Budget do
   def used, do: GenServer.call(__MODULE__, :used)
 
   @doc "Model calls left in the current hour (never negative)."
-  def remaining, do: max(Molt.Config.get(:max_calls_per_hour) - used(), 0)
+  def remaining, do: max(Cultivar.Config.get(:max_calls_per_hour) - used(), 0)
 
   @impl true
   def init(_), do: {:ok, %{hour: hour(), count: 0}}
@@ -25,7 +25,7 @@ defmodule Molt.Budget do
   def handle_call(:spend, _from, state) do
     state = roll(state)
 
-    if state.count >= Molt.Config.get(:max_calls_per_hour) do
+    if state.count >= Cultivar.Config.get(:max_calls_per_hour) do
       {:reply, {:error, :model_call_budget_exhausted}, state}
     else
       {:reply, :ok, %{state | count: state.count + 1}}

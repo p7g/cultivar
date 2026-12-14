@@ -1,9 +1,9 @@
-defmodule Molt.Canary do
+defmodule Cultivar.Canary do
   @moduledoc """
   The last check before a change goes live: can the new code carry on the
   conversation that is promoting it?
 
-  `Molt.Promoter` starts a fresh VM on the new code and runs `main/0` in it.
+  `Cultivar.Promoter` starts a fresh VM on the new code and runs `main/0` in it.
   The canary reads the promoting conversation from disk, shows the model that
   the promotion succeeded, and makes the model call the turn would make next.
   That call is a real one: if it works, the promoter writes its reply to the
@@ -13,29 +13,29 @@ defmodule Molt.Canary do
   The canary starts no part of the application and writes nothing. It prints
   its answer on one line, after a marker, as JSON:
 
-      MOLT_CANARY {"ok": true, "seen": id, "results": [...], "reply": {...}}
-      MOLT_CANARY {"ok": false, "reason": "..."}
+      CULTIVAR_CANARY {"ok": true, "seen": id, "results": [...], "reply": {...}}
+      CULTIVAR_CANARY {"ok": false, "reason": "..."}
 
   The promoter that reads this line is always the previous version of the
   code. Keep the format stable, or change it across two promotions.
   """
 
-  @marker "MOLT_CANARY "
+  @marker "CULTIVAR_CANARY "
 
   @doc "The line marker the promoter looks for in the canary's output."
   def marker, do: @marker
 
   @doc "Entry point in the fresh VM. Reads its instructions from the environment and exits 0 or 1."
   def main do
-    log = System.fetch_env!("MOLT_CANARY_LOG")
-    eval_id = System.fetch_env!("MOLT_CANARY_EVAL")
-    commit = System.fetch_env!("MOLT_CANARY_COMMIT")
+    log = System.fetch_env!("CULTIVAR_CANARY_LOG")
+    eval_id = System.fetch_env!("CULTIVAR_CANARY_EVAL")
+    commit = System.fetch_env!("CULTIVAR_CANARY_COMMIT")
     {:ok, _} = Application.ensure_all_started(:inets)
     {:ok, _} = Application.ensure_all_started(:ssl)
 
     outcome =
       try do
-        run(log, Molt.Log.read_from_disk(log), eval_id, commit)
+        run(log, Cultivar.Log.read_from_disk(log), eval_id, commit)
       catch
         kind, reason -> {:error, Exception.format(kind, reason, __STACKTRACE__)}
       end
@@ -62,9 +62,9 @@ defmodule Molt.Canary do
   """
   def run(log, events, eval_id, commit) do
     with {:ok, results} <- results(events, eval_id, commit) do
-      shown = events ++ for(result <- results, do: Molt.Event.new(log, "eval", "eval_result", result))
+      shown = events ++ for(result <- results, do: Cultivar.Event.new(log, "eval", "eval_result", result))
 
-      case Molt.Model.backend().complete(Molt.Context.build(log, shown)) do
+      case Cultivar.Model.backend().complete(Cultivar.Context.build(log, shown)) do
         {:ok, reply} ->
           {:ok, %{"seen" => List.last(events)["id"], "results" => results, "reply" => %{"text" => reply.text, "evals" => reply.evals, "extra" => reply.extra}}}
 

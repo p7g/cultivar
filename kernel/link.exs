@@ -1,6 +1,6 @@
 # The link. Kernel file: the promoter refuses changes to it.
 #
-# Carries node-to-node traffic across the sandbox boundary, so that molt nodes on
+# Carries node-to-node traffic across the sandbox boundary, so that cultivar nodes on
 # different machines can form one cluster while each node still has no network.
 # It is a pipe, not a filter: it decides where connections may go, and does not
 # look at what is said over them. Nodes that are connected can run code on each
@@ -26,26 +26,26 @@
 # The outside half runs as the owner with no sandbox, so it never connects to a
 # path the node can change: the node could put a symbolic link there, to any
 # socket the owner can reach. Every socket file it uses is in its own directory
-# ($MOLT_STATE/run, read-only inside), and connections into the node are made by
+# ($CULTIVAR_STATE/run, read-only inside), and connections into the node are made by
 # the inside half: it keeps a few connections open to in.sock, and the outside
 # half pairs each connection from a peer with one of them.
 #
 # Environment, outside (read by this half only; the addresses are not passed to the node):
-#   MOLT_CLUSTER_NAME     this node's name in the cluster, e.g. mac
-#   MOLT_CLUSTER_LISTEN   address:port other machines connect to, e.g. 100.64.0.1:9100.
+#   CULTIVAR_CLUSTER_NAME     this node's name in the cluster, e.g. mac
+#   CULTIVAR_CLUSTER_LISTEN   address:port other machines connect to, e.g. 100.64.0.1:9100.
 #                         An address of this machine, not a host name and not 0.0.0.0.
-#   MOLT_CLUSTER_PEERS    name=host:port,name=host:port for the other machines
-#   MOLT_STATE            as for kernel/run.sh
+#   CULTIVAR_CLUSTER_PEERS    name=host:port,name=host:port for the other machines
+#   CULTIVAR_STATE            as for kernel/run.sh
 #
-# The cluster's shared secret (Erlang's "cookie") is the file $MOLT_STATE/cookie,
+# The cluster's shared secret (Erlang's "cookie") is the file $CULTIVAR_STATE/cookie,
 # the same on every machine: letters, digits, - and _ only. The link does not
 # use it. It is not what keeps strangers out; the peer list and the network's
 # own access rules are. It only stops a node joining the wrong cluster by mistake.
 #
 # Environment, inside (set by kernel/run.sh and kernel/sandbox.sh):
-#   MOLT_NODE_PEERS       the peers' names, in the same order
-#   MOLT_NODE_LINK_DIR    where the peer-NAME.sock files and in.sock are
-#   MOLT_NODE_PID         the node's process id; this half stops when it is gone
+#   CULTIVAR_NODE_PEERS       the peers' names, in the same order
+#   CULTIVAR_NODE_LINK_DIR    where the peer-NAME.sock files and in.sock are
+#   CULTIVAR_NODE_PID         the node's process id; this half stops when it is gone
 #
 # Exit status 2 means the settings are wrong, and it is not worth starting again.
 
@@ -63,13 +63,13 @@ defmodule Link do
   # -- outside the sandbox ---------------------------------------------------
 
   defp outside do
-    name = env("MOLT_CLUSTER_NAME") || stop("MOLT_CLUSTER_NAME is not set")
-    name =~ @name || stop("MOLT_CLUSTER_NAME must be a short lower-case name, got #{inspect(name)}")
-    {address, port} = listen_address(env("MOLT_CLUSTER_LISTEN") || stop("MOLT_CLUSTER_LISTEN is not set"))
-    peers = peers(env("MOLT_CLUSTER_PEERS") || "")
+    name = env("CULTIVAR_CLUSTER_NAME") || stop("CULTIVAR_CLUSTER_NAME is not set")
+    name =~ @name || stop("CULTIVAR_CLUSTER_NAME must be a short lower-case name, got #{inspect(name)}")
+    {address, port} = listen_address(env("CULTIVAR_CLUSTER_LISTEN") || stop("CULTIVAR_CLUSTER_LISTEN is not set"))
+    peers = peers(env("CULTIVAR_CLUSTER_PEERS") || "")
     for {peer, _, _} <- peers, peer == name, do: stop("the peer list names this node itself (#{name})")
 
-    run = Path.join(Path.expand(env("MOLT_STATE") || "~/.molt"), "run")
+    run = Path.join(Path.expand(env("CULTIVAR_STATE") || "~/.cultivar"), "run")
     File.mkdir_p!(run)
 
     # Connections the inside half makes, waiting to be paired with a peer's.
@@ -202,10 +202,10 @@ defmodule Link do
   # -- inside the sandbox ----------------------------------------------------
 
   defp inside do
-    peers = (env("MOLT_NODE_PEERS") || "") |> String.split(",", trim: true)
+    peers = (env("CULTIVAR_NODE_PEERS") || "") |> String.split(",", trim: true)
     for peer <- peers, do: peer =~ @name || stop("bad peer name #{inspect(peer)}")
     length(peers) <= 250 || stop("too many peers")
-    links = env("MOLT_NODE_LINK_DIR") || stop("MOLT_NODE_LINK_DIR is not set")
+    links = env("CULTIVAR_NODE_LINK_DIR") || stop("CULTIVAR_NODE_LINK_DIR is not set")
 
     # The loopback addresses are taken first. If another copy of this half is
     # still running they are in use, and this copy stops before it has touched
@@ -235,7 +235,7 @@ defmodule Link do
     end
 
     log("inside: #{length(peers)} peer(s): " <> Enum.join(peers, ", "))
-    with pid when pid != nil <- env("MOLT_NODE_PID"), do: watch(pid)
+    with pid when pid != nil <- env("CULTIVAR_NODE_PID"), do: watch(pid)
     Process.sleep(:infinity)
   end
 
@@ -353,7 +353,7 @@ defmodule Link do
          false <- address in [{0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}] do
       {address, port}
     else
-      _ -> stop("MOLT_CLUSTER_LISTEN must be address:port, with an address of this machine (not a name, not 0.0.0.0), got #{inspect(text)}")
+      _ -> stop("CULTIVAR_CLUSTER_LISTEN must be address:port, with an address of this machine (not a name, not 0.0.0.0), got #{inspect(text)}")
     end
   end
 
@@ -365,7 +365,7 @@ defmodule Link do
            {port, ""} when port in 1..65_535 <- Integer.parse(port) do
         {name, host, port}
       else
-        _ -> stop("MOLT_CLUSTER_PEERS must be name=host:port,..., got #{inspect(entry)}")
+        _ -> stop("CULTIVAR_CLUSTER_PEERS must be name=host:port,..., got #{inspect(entry)}")
       end
     end
   end

@@ -1,24 +1,24 @@
-defmodule Molt.Window do
+defmodule Cultivar.Window do
   @moduledoc """
-  How big a model's context window is, and so when a conversation is compacted: one threshold, `MOLT_COMPACT_AT`.
+  How big a model's context window is, and so when a conversation is compacted: one threshold, `CULTIVAR_COMPACT_AT`.
 
   ## The setting
 
-  `:compact_at` (environment `MOLT_COMPACT_AT`, default `300000`) is a number of tokens (`300000`) or a share of the
+  `:compact_at` (environment `CULTIVAR_COMPACT_AT`, default `300000`) is a number of tokens (`300000`) or a share of the
   context window (`70%`). `parse/1` reads either. A value that is neither is replaced by the default.
 
   ## The window
 
   `lookup/1` gives the window of a model and where the figure came from, first match wins:
 
-    1. `:context_window` (environment `MOLT_CONTEXT_WINDOW`, tokens): `:setting`;
+    1. `:context_window` (environment `CULTIVAR_CONTEXT_WINDOW`, tokens): `:setting`;
     2. the provider: `GET /v1/models/MODEL` on the gateway's socket (`:api_socket`) answers
        `{"id", "max_input_tokens": N | null, "max_tokens": M | null}` (404 for a model it does not know, 503 when it holds
        no key). Only for the `anthropic` backend with a gateway socket (the `openai` backend and the fake one have
        nothing to ask). Source `:provider`. An answer is asked for once per model per node: a figure, a 404 or a null
        (a 200 whose body is JSON without a usable figure). Failing to get an answer at all (the socket is not there, a
        timeout, a 503, any other status, a body that is not JSON) is not remembered as an answer: it is asked again,
-       but no sooner than `:window_retry_ms` (environment `MOLT_WINDOW_RETRY_MS`, default `300000`, five minutes)
+       but no sooner than `:window_retry_ms` (environment `CULTIVAR_WINDOW_RETRY_MS`, default `300000`, five minutes)
        after the last attempt, and never on every call;
     3. what a "prompt too long" error revealed (`learn/1`): only when the error states the maximum, in the form
        `N tokens > M maximum` (Anthropic's wording; the format is not guessed at beyond that). Source `:error`.
@@ -36,7 +36,7 @@ defmodule Molt.Window do
   back to `#{100_000}` tokens, which the node says once per model in its log (not on every call). So with the default
   `300000` and no window known the threshold is 300000. If that is more than the model takes, the "prompt too long"
   path compacts with a reduced request, and an error that states the maximum teaches the window (`learn/1`), after
-  which the 90% cap applies. `Molt.Compact.size_due?/1` uses it.
+  which the 90% cap applies. `Cultivar.Compact.size_due?/1` uses it.
   """
 
   require Logger
@@ -57,7 +57,7 @@ defmodule Molt.Window do
   def default, do: @default
 
   @doc """
-  Reads a `MOLT_COMPACT_AT` value: `{:tokens, n}` for `300000` (or an integer), `{:percent, p}` for `70%` (more than 0,
+  Reads a `CULTIVAR_COMPACT_AT` value: `{:tokens, n}` for `300000` (or an integer), `{:percent, p}` for `70%` (more than 0,
   at most 100), `:error` for anything else.
   """
   def parse(n) when is_integer(n) and n > 0, do: {:tokens, n}
@@ -86,7 +86,7 @@ defmodule Molt.Window do
 
   @doc "The `:compact_at` setting as `{:tokens, n}` or `{:percent, p}` (the default if it is not valid)."
   def setting do
-    case parse(Molt.Config.get(:compact_at)) do
+    case parse(Cultivar.Config.get(:compact_at)) do
       :error -> {:tokens, @default}
       parsed -> parsed
     end
@@ -98,8 +98,8 @@ defmodule Molt.Window do
   `{window_tokens, source}` for a model (default: the configured one): source is `:setting`, `:provider` or `:error`,
   or `{nil, :unknown}`. May ask the gateway, once per model.
   """
-  def lookup(model \\ Molt.Config.get(:model_id)) do
-    case Molt.Config.get(:context_window) do
+  def lookup(model \\ Cultivar.Config.get(:model_id)) do
+    case Cultivar.Config.get(:context_window) do
       n when is_integer(n) and n > 0 -> {n, :setting}
       _ -> from_memory(model)
     end
@@ -158,7 +158,7 @@ defmodule Molt.Window do
 
   defp retry_ms do
 
-    case Molt.Config.get(:window_retry_ms) do
+    case Cultivar.Config.get(:window_retry_ms) do
       n when is_integer(n) and n >= 0 -> n
       _ -> @default_retry_ms
     end
@@ -181,15 +181,15 @@ defmodule Molt.Window do
   body that is not JSON). Never raises.
   """
   def query(model) do
-    socket = Molt.Config.get(:api_socket)
+    socket = Cultivar.Config.get(:api_socket)
 
-    if Molt.Config.get(:backend) == "anthropic" and is_binary(socket) and is_binary(model) and model =~ ~r/\A[A-Za-z0-9._:-]{1,100}\z/ do
-      # The same way `Molt.Model.Anthropic` talks to the gateway: the host name is ignored, the socket file is used.
-      :inets.start(:httpc, profile: :molt_gateway)
-      :ok = :httpc.set_options([ipfamily: :local, unix_socket: String.to_charlist(socket)], :molt_gateway)
+    if Cultivar.Config.get(:backend) == "anthropic" and is_binary(socket) and is_binary(model) and model =~ ~r/\A[A-Za-z0-9._:-]{1,100}\z/ do
+      # The same way `Cultivar.Model.Anthropic` talks to the gateway: the host name is ignored, the socket file is used.
+      :inets.start(:httpc, profile: :cultivar_gateway)
+      :ok = :httpc.set_options([ipfamily: :local, unix_socket: String.to_charlist(socket)], :cultivar_gateway)
       url = String.to_charlist("http://gateway/v1/models/" <> model)
 
-      case :httpc.request(:get, {url, []}, [timeout: 5_000, connect_timeout: 3_000], [body_format: :binary], :molt_gateway) do
+      case :httpc.request(:get, {url, []}, [timeout: 5_000, connect_timeout: 3_000], [body_format: :binary], :cultivar_gateway) do
         {:ok, {{_, 200, _}, _headers, body}} ->
           case JSON.decode(body) do
             {:ok, %{"max_input_tokens" => n}} when is_integer(n) and n > 0 -> {:answer, n}
@@ -216,8 +216,8 @@ defmodule Molt.Window do
   Called with the reason of a failed model call. If it is a "prompt too long" error that states the maximum
   (`N tokens > M maximum`), remembers M as this model's window; otherwise learns nothing. Always returns `:ok`.
   """
-  def learn(reason, model \\ Molt.Config.get(:model_id)) do
-    with true <- Molt.Compact.too_long?(reason),
+  def learn(reason, model \\ Cultivar.Config.get(:model_id)) do
+    with true <- Cultivar.Compact.too_long?(reason),
          {:http, _status, body} <- reason,
          max when is_integer(max) and max > 0 <- stated_maximum(body) do
       remember(model, "error", max)
@@ -242,7 +242,7 @@ defmodule Molt.Window do
 
   # -- memory and file ------------------------------------------------------------
 
-  defp path, do: Path.join(Molt.Config.get(:data_dir), @file_name)
+  defp path, do: Path.join(Cultivar.Config.get(:data_dir), @file_name)
 
   defp memory_key, do: {__MODULE__, :entries, path()}
 
@@ -304,7 +304,7 @@ defmodule Molt.Window do
   `:as_set_unknown` (a token setting, window unknown: used as it is) or `:fallback` (a percentage, window unknown:
   #{@fallback} tokens). Logs once per model when it falls back.
   """
-  def threshold(model \\ Molt.Config.get(:model_id)) do
+  def threshold(model \\ Cultivar.Config.get(:model_id)) do
     {window, source} = lookup(model)
     setting = setting()
 
@@ -327,14 +327,14 @@ defmodule Molt.Window do
       :persistent_term.put(key, true)
 
       Logger.warning(
-        "context window of model #{model} unknown (MOLT_CONTEXT_WINDOW not set, the provider gave none, no error stated one): " <>
+        "context window of model #{model} unknown (CULTIVAR_CONTEXT_WINDOW not set, the provider gave none, no error stated one): " <>
           "compacting at #{@fallback} tokens"
       )
     end
   end
 
   @doc "The threshold in tokens."
-  def tokens(model \\ Molt.Config.get(:model_id)), do: threshold(model).tokens
+  def tokens(model \\ Cultivar.Config.get(:model_id)), do: threshold(model).tokens
 
   # -- the console's /context ---------------------------------------------------------
 
@@ -347,10 +347,10 @@ defmodule Molt.Window do
 
     window =
       case t.source do
-        :setting -> "#{t.window} tokens (MOLT_CONTEXT_WINDOW)"
+        :setting -> "#{t.window} tokens (CULTIVAR_CONTEXT_WINDOW)"
         :provider -> "#{t.window} tokens (from the provider, through the gateway)"
         :error -> "#{t.window} tokens (learned from a prompt-too-long error)"
-        :unknown -> "unknown (not set in MOLT_CONTEXT_WINDOW, the provider gave none, no error has stated one)"
+        :unknown -> "unknown (not set in CULTIVAR_CONTEXT_WINDOW, the provider gave none, no error has stated one)"
       end
 
     setting =
@@ -361,17 +361,17 @@ defmodule Molt.Window do
 
     how =
       case t.how do
-        :as_set -> "MOLT_COMPACT_AT #{setting}"
-        :as_set_unknown -> "MOLT_COMPACT_AT #{setting}, as set; the window is unknown, so there is no cap"
-        :capped -> "MOLT_COMPACT_AT #{setting}, capped at 90% of the window"
+        :as_set -> "CULTIVAR_COMPACT_AT #{setting}"
+        :as_set_unknown -> "CULTIVAR_COMPACT_AT #{setting}, as set; the window is unknown, so there is no cap"
+        :capped -> "CULTIVAR_COMPACT_AT #{setting}, capped at 90% of the window"
         :share -> "#{setting} of the window"
-        :fallback -> "MOLT_COMPACT_AT #{setting} is a share and needs the window, which is unknown; the fallback"
+        :fallback -> "CULTIVAR_COMPACT_AT #{setting} is a share and needs the window, which is unknown; the fallback"
       end
 
     size =
       cond do
         events == nil -> "no conversation attached"
-        size = Molt.Compact.last_size(events) -> "#{size} tokens"
+        size = Cultivar.Compact.last_size(events) -> "#{size} tokens"
         true -> "none yet (no model call has reported one since the start or the last compaction)"
       end
 

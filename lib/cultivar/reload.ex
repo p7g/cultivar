@@ -1,8 +1,8 @@
-defmodule Molt.Reload do
+defmodule Cultivar.Reload do
   @moduledoc """
   Brings the running node's code in line with the source in the main checkout.
 
-  Only `Molt.Promoter` should call this, after a change has passed its tests in
+  Only `Cultivar.Promoter` should call this, after a change has passed its tests in
   a fresh VM. It works in two stages so that the node never compiles anything
   itself and no module is ever missing, even for a moment:
 
@@ -42,14 +42,14 @@ defmodule Molt.Reload do
 
   # The build environment the node was started in is part of the path its code was loaded from.
   defp compile(root) do
-    env = :code.lib_dir(:molt) |> Path.split() |> Enum.at(-3)
+    env = :code.lib_dir(:cultivar) |> Path.split() |> Enum.at(-3)
 
-    case Molt.Sh.run("mix", ["compile"], cd: root, env: [{"MIX_ENV", env}]) do
+    case Cultivar.Sh.run("mix", ["compile"], cd: root, env: [{"MIX_ENV", env}]) do
       {_output, 0} -> :ok
       {:timeout, _} -> {:error, {:compile_failed, "timed out"}}
       {output, _} -> {:error, {:compile_failed, output}}
     end
   end
 
-  defp ours?(module), do: String.starts_with?(Atom.to_string(module), "Elixir.Molt")
+  defp ours?(module), do: String.starts_with?(Atom.to_string(module), "Elixir.Cultivar")
 end

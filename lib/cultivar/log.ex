@@ -1,4 +1,4 @@
-defmodule Molt.Log do
+defmodule Cultivar.Log do
   @moduledoc """
   Append-only event logs, one JSON-lines file per log id. This is all the state
   the system has.
@@ -28,12 +28,12 @@ defmodule Molt.Log do
   def logs, do: GenServer.call(__MODULE__, :logs, 30_000)
 
   @doc "Undoes `subscribe/1` for the calling process."
-  def unsubscribe(log), do: Registry.unregister(Molt.PubSub, log)
+  def unsubscribe(log), do: Registry.unregister(Cultivar.PubSub, log)
 
   @doc "Subscribes the calling process to a log id, or to `:all`."
   def subscribe(log) do
     # Subscribing twice would deliver every event twice.
-    if log not in Registry.keys(Molt.PubSub, self()), do: {:ok, _} = Registry.register(Molt.PubSub, log, nil)
+    if log not in Registry.keys(Cultivar.PubSub, self()), do: {:ok, _} = Registry.register(Cultivar.PubSub, log, nil)
     :ok
   end
 
@@ -46,12 +46,12 @@ defmodule Molt.Log do
         "h-" <> Base.encode16(:crypto.hash(:sha256, log), case: :lower)
       end
 
-    Path.join([Molt.Config.get(:data_dir), "logs", name <> ".jsonl"])
+    Path.join([Cultivar.Config.get(:data_dir), "logs", name <> ".jsonl"])
   end
 
   @impl true
   def init(_) do
-    File.mkdir_p!(Path.join(Molt.Config.get(:data_dir), "logs"))
+    File.mkdir_p!(Path.join(Cultivar.Config.get(:data_dir), "logs"))
     # ids: log id => the set of event ids already written, loaded on first use.
     {:ok, %{ids: %{}}}
   end
@@ -79,7 +79,7 @@ defmodule Molt.Log do
   def handle_call({:read, log}, _from, state), do: {:reply, read_file(path(log)), state}
 
   def handle_call(:logs, _from, state) do
-    dir = Path.join(Molt.Config.get(:data_dir), "logs")
+    dir = Path.join(Cultivar.Config.get(:data_dir), "logs")
 
     ids =
       for file <- Path.wildcard(Path.join(dir, "*.jsonl")),
@@ -114,7 +114,7 @@ defmodule Molt.Log do
 
   defp broadcast(event) do
     for key <- [event["log"], :all] do
-      Registry.dispatch(Molt.PubSub, key, fn entries ->
+      Registry.dispatch(Cultivar.PubSub, key, fn entries ->
         for {pid, _} <- entries, do: send(pid, {:event, event})
       end)
     end

@@ -1,43 +1,43 @@
-defmodule Molt.LoopTest do
+defmodule Cultivar.LoopTest do
   use ExUnit.Case
 
   defp ev(type, id, body \\ %{}, source \\ "console"), do: %{"id" => id, "type" => type, "source" => source, "body" => body}
 
   describe "pending?/1" do
     test "an empty log has nothing to do" do
-      refute Molt.Loop.pending?([])
+      refute Cultivar.Loop.pending?([])
     end
 
     test "a message nobody has answered is pending" do
-      assert Molt.Loop.pending?([ev("message", "1")])
+      assert Cultivar.Loop.pending?([ev("message", "1")])
     end
 
     test "a final reply that saw the message settles it" do
-      refute Molt.Loop.pending?([ev("message", "1"), ev("assistant", "2", %{"evals" => [], "seen" => "1"})])
+      refute Cultivar.Loop.pending?([ev("message", "1"), ev("assistant", "2", %{"evals" => [], "seen" => "1"})])
     end
 
     test "a message that arrived after the reply's view is pending" do
       events = [ev("message", "1"), ev("message", "2"), ev("assistant", "3", %{"evals" => [], "seen" => "1"})]
-      assert Molt.Loop.pending?(events)
+      assert Cultivar.Loop.pending?(events)
     end
 
     test "a turn cut off after asking for an eval, or after its result, is pending" do
       asked = [ev("message", "1"), ev("assistant", "2", %{"evals" => [%{"id" => "e"}], "seen" => "1"})]
-      assert Molt.Loop.pending?(asked)
-      assert Molt.Loop.pending?(asked ++ [ev("eval_result", "3", %{"id" => "e"})])
+      assert Cultivar.Loop.pending?(asked)
+      assert Cultivar.Loop.pending?(asked ++ [ev("eval_result", "3", %{"id" => "e"})])
     end
 
     test "an error or a cancellation ends the turn until something new arrives" do
       for type <- ["error", "cancelled"] do
         events = [ev("message", "1"), ev("assistant", "2", %{"evals" => [%{"id" => "e"}], "seen" => "1"}), ev(type, "3", %{"seen" => "2"})]
-        refute Molt.Loop.pending?(events)
-        assert Molt.Loop.pending?(events ++ [ev("message", "4")])
+        refute Cultivar.Loop.pending?(events)
+        assert Cultivar.Loop.pending?(events ++ [ev("message", "4")])
       end
     end
 
     test "events that are not addressed to the loop do not wake it" do
       settled = [ev("message", "1"), ev("assistant", "2", %{"evals" => [], "seen" => "1"})]
-      refute Molt.Loop.pending?(settled ++ [ev("code_changed", "3", %{}, "promoter"), ev("cancel", "4")])
+      refute Cultivar.Loop.pending?(settled ++ [ev("code_changed", "3", %{}, "promoter"), ev("cancel", "4")])
     end
   end
 
@@ -80,7 +80,7 @@ defmodule Molt.LoopTest do
       key = T.hold_key()
       T.message(log, "hold: #{key}")
       T.await_held(key)
-      Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
+      Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
       assert T.await(log, &("cancelled" in T.types(&1)))
       T.message(log, "still there?")
       assert T.await(log, &(T.texts(&1) == ["echo: still there?"]))
@@ -91,7 +91,7 @@ defmodule Molt.LoopTest do
       name = :"cancel_probe_#{System.unique_integer([:positive])}"
       T.message(log, "eval: Process.register(self(), #{inspect(name)}); Process.sleep(60_000)")
       T.await(log, fn _ -> Process.whereis(name) end)
-      Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
+      Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
       T.await(log, fn _ -> Process.whereis(name) == nil end)
       T.message(log, "next")
       events = T.await(log, &(T.texts(&1) == ["echo: next"] && &1))
@@ -103,7 +103,7 @@ defmodule Molt.LoopTest do
       key = T.hold_key()
       T.message(log, "hold: #{key}")
       T.await_held(key)
-      [{loop, _}] = T.await(log, fn _ -> Registry.lookup(Molt.Loops, log) |> Enum.filter(fn {pid, _} -> :sys.get_state(pid).task end) end) |> List.wrap()
+      [{loop, _}] = T.await(log, fn _ -> Registry.lookup(Cultivar.Loops, log) |> Enum.filter(fn {pid, _} -> :sys.get_state(pid).task end) end) |> List.wrap()
       Process.exit(:sys.get_state(loop).task.pid, :kill)
       # The turn that is started again finds the key released and answers at once.
       T.release(key)
@@ -115,7 +115,7 @@ defmodule Molt.LoopTest do
       T.message(log, "sleep: 60000")
 
       for _ <- 1..3 do
-        task = T.await(log, fn _ -> with [{pid, _}] <- Registry.lookup(Molt.Loops, log), %Task{pid: task} <- :sys.get_state(pid).task, do: task, else: (_ -> nil) end)
+        task = T.await(log, fn _ -> with [{pid, _}] <- Registry.lookup(Cultivar.Loops, log), %Task{pid: task} <- :sys.get_state(pid).task, do: task, else: (_ -> nil) end)
         Process.exit(task, :kill)
         T.await(log, fn _ -> not Process.alive?(task) end)
         Process.sleep(30)
@@ -142,9 +142,9 @@ defmodule Molt.LoopTest do
 
     test "a log left unanswered is picked up when loops are resumed" do
       log = T.log()
-      Molt.Log.append(Molt.Event.new(log, "console", "message", %{"text" => "left over"}))
-      assert Registry.lookup(Molt.Loops, log) == []
-      Molt.Router.resume_all()
+      Cultivar.Log.append(Cultivar.Event.new(log, "console", "message", %{"text" => "left over"}))
+      assert Registry.lookup(Cultivar.Loops, log) == []
+      Cultivar.Router.resume_all()
       assert T.await(log, &(T.texts(&1) == ["echo: left over"]))
     end
 
@@ -152,18 +152,18 @@ defmodule Molt.LoopTest do
       log = T.log()
       T.message(log, "one")
       T.await(log, &(T.texts(&1) == ["echo: one"]))
-      Molt.Log.append(Molt.Event.new(log, "promoter", "code_changed", %{"commit" => "abc", "summary" => "x"}))
+      Cultivar.Log.append(Cultivar.Event.new(log, "promoter", "code_changed", %{"commit" => "abc", "summary" => "x"}))
       T.message(log, "two")
       assert T.await(log, &(T.texts(&1) == ["echo: one", "echo: two"]))
     end
   
     test "runs the evals of a reply the canary obtained, exactly once" do
       log = T.log()
-      first = Molt.Event.new(log, "console", "message", %{"text" => "go"})
-      reply = Molt.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "d1", "code" => "40 + 2"}], "seen" => first["id"], "deferred" => true})
-      for event <- [first, reply], do: Molt.Log.append(event)
+      first = Cultivar.Event.new(log, "console", "message", %{"text" => "go"})
+      reply = Cultivar.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "d1", "code" => "40 + 2"}], "seen" => first["id"], "deferred" => true})
+      for event <- [first, reply], do: Cultivar.Log.append(event)
 
-      Molt.Router.ensure_loop(log)
+      Cultivar.Router.ensure_loop(log)
       events = T.await(log, &(T.texts(&1) == ["done: => 42"] && &1))
       assert T.types(events) == ["message", "assistant", "evals_started", "eval_result", "assistant"]
       assert Enum.count(events, &(&1["type"] == "eval_result")) == 1
@@ -171,13 +171,13 @@ defmodule Molt.LoopTest do
 
     test "does not run them again if a crash cut them off: they are marked interrupted" do
       log = T.log()
-      first = Molt.Event.new(log, "console", "message", %{"text" => "go"})
-      marker = Path.join(System.tmp_dir!(), "molt-deferred-#{System.unique_integer([:positive])}")
-      reply = Molt.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "d1", "code" => "File.write!(#{inspect(marker)}, \"ran\")"}], "seen" => first["id"], "deferred" => true})
-      started = Molt.Event.new(log, "loop", "evals_started", %{"assistant" => reply["id"]})
-      for event <- [first, reply, started], do: Molt.Log.append(event)
+      first = Cultivar.Event.new(log, "console", "message", %{"text" => "go"})
+      marker = Path.join(System.tmp_dir!(), "cultivar-deferred-#{System.unique_integer([:positive])}")
+      reply = Cultivar.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "d1", "code" => "File.write!(#{inspect(marker)}, \"ran\")"}], "seen" => first["id"], "deferred" => true})
+      started = Cultivar.Event.new(log, "loop", "evals_started", %{"assistant" => reply["id"]})
+      for event <- [first, reply, started], do: Cultivar.Log.append(event)
 
-      Molt.Router.ensure_loop(log)
+      Cultivar.Router.ensure_loop(log)
       events = T.await(log, &(T.texts(&1) != [] && &1))
       assert [%{"body" => %{"ok" => false, "error" => "interrupted" <> _}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
       refute File.exists?(marker)
@@ -188,15 +188,15 @@ defmodule Molt.LoopTest do
 
       # Stands in for the promoter: writes the eval's result and the model's next reply, then ends the eval.
       hand_over =
-        ~s|t = Process.get(:molt_turn); seen = List.last(Molt.Log.read(t.log))["id"]; | <>
-          ~s|Molt.Log.append(Molt.Event.new(t.log, "eval", "eval_result", %{"id" => t.eval_id, "ok" => true, "text" => "promoted"})); | <>
-          ~s|Molt.Log.append(Molt.Event.new(t.log, "model", "assistant", %{"text" => "reply from the canary", "evals" => [], "seen" => seen})); | <>
-          ~s|exit({:molt_exec, "abc"})|
+        ~s|t = Process.get(:cultivar_turn); seen = List.last(Cultivar.Log.read(t.log))["id"]; | <>
+          ~s|Cultivar.Log.append(Cultivar.Event.new(t.log, "eval", "eval_result", %{"id" => t.eval_id, "ok" => true, "text" => "promoted"})); | <>
+          ~s|Cultivar.Log.append(Cultivar.Event.new(t.log, "model", "assistant", %{"text" => "reply from the canary", "evals" => [], "seen" => seen})); | <>
+          ~s|exit({:cultivar_exec, "abc"})|
 
       T.message(log, "eval: " <> hand_over)
       events = T.await(log, &(T.texts(&1) == ["reply from the canary"] && &1))
       Process.sleep(100)
-      assert T.types(Molt.Log.read(log)) == ["message", "assistant", "eval_result", "assistant"]
+      assert T.types(Cultivar.Log.read(log)) == ["message", "assistant", "eval_result", "assistant"]
       assert [%{"body" => %{"text" => "promoted"}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
 
       T.message(log, "still here?")
@@ -205,19 +205,19 @@ defmodule Molt.LoopTest do
 
     test "after such a hand-over, sibling evals of the same reply are not run" do
       log = T.log()
-      marker = Path.join(System.tmp_dir!(), "molt-sibling-#{System.unique_integer([:positive])}")
-      first = Molt.Event.new(log, "console", "message", %{"text" => "go"})
+      marker = Path.join(System.tmp_dir!(), "cultivar-sibling-#{System.unique_integer([:positive])}")
+      first = Cultivar.Event.new(log, "console", "message", %{"text" => "go"})
 
       promoting =
-        ~s|t = Process.get(:molt_turn); seen = List.last(Molt.Log.read(t.log))["id"]; | <>
-          ~s|for id <- [t.eval_id, "s2"], do: Molt.Log.append(Molt.Event.new(t.log, "eval", "eval_result", %{"id" => id, "ok" => id == t.eval_id, "text" => "handed over"})); | <>
-          ~s|Molt.Log.append(Molt.Event.new(t.log, "model", "assistant", %{"text" => "after", "evals" => [], "seen" => seen})); exit({:molt_exec, "abc"})|
+        ~s|t = Process.get(:cultivar_turn); seen = List.last(Cultivar.Log.read(t.log))["id"]; | <>
+          ~s|for id <- [t.eval_id, "s2"], do: Cultivar.Log.append(Cultivar.Event.new(t.log, "eval", "eval_result", %{"id" => id, "ok" => id == t.eval_id, "text" => "handed over"})); | <>
+          ~s|Cultivar.Log.append(Cultivar.Event.new(t.log, "model", "assistant", %{"text" => "after", "evals" => [], "seen" => seen})); exit({:cultivar_exec, "abc"})|
 
       evals = [%{"id" => "s1", "code" => promoting}, %{"id" => "s2", "code" => "File.write!(#{inspect(marker)}, \"ran\")"}]
-      reply = Molt.Event.new(log, "model", "assistant", %{"text" => "", "evals" => evals, "seen" => first["id"], "deferred" => true})
-      for event <- [first, reply], do: Molt.Log.append(event)
+      reply = Cultivar.Event.new(log, "model", "assistant", %{"text" => "", "evals" => evals, "seen" => first["id"], "deferred" => true})
+      for event <- [first, reply], do: Cultivar.Log.append(event)
 
-      Molt.Router.ensure_loop(log)
+      Cultivar.Router.ensure_loop(log)
       T.await(log, &(T.texts(&1) == ["after"]))
       Process.sleep(100)
       refute File.exists?(marker)
@@ -226,7 +226,7 @@ defmodule Molt.LoopTest do
 
   describe "failures after a promotion" do
     defp promoted_from(log, at \\ System.os_time(:second)) do
-      path = Path.join(Molt.Config.get(:data_dir), "last_promotion.json")
+      path = Path.join(Cultivar.Config.get(:data_dir), "last_promotion.json")
       File.write!(path, JSON.encode!(%{"commit" => "0123456789abcdef", "summary" => "a risky change", "log" => log, "at" => at, "reported" => []}))
       on_exit(fn -> File.rm(path) end)
     end
@@ -248,7 +248,7 @@ defmodule Molt.LoopTest do
       T.message(other, "fail")
       T.await(other, &(Enum.count(T.types(&1), fn t -> t == "error" end) == 2))
       Process.sleep(100)
-      assert Enum.count(Molt.Log.read(owner), &(&1["source"] == "promoter")) == 1
+      assert Enum.count(Cultivar.Log.read(owner), &(&1["source"] == "promoter")) == 1
     end
 
     test "are not reported for the promoting conversation itself, or long after the change" do
@@ -257,7 +257,7 @@ defmodule Molt.LoopTest do
       T.message(own, "fail")
       T.await(own, &("error" in T.types(&1)))
       Process.sleep(100)
-      refute Enum.any?(Molt.Log.read(own), &(&1["source"] == "promoter"))
+      refute Enum.any?(Cultivar.Log.read(own), &(&1["source"] == "promoter"))
 
       owner = T.log()
       promoted_from(owner, System.os_time(:second) - 3_600)
@@ -265,7 +265,7 @@ defmodule Molt.LoopTest do
       T.message(other, "fail")
       T.await(other, &("error" in T.types(&1)))
       Process.sleep(100)
-      assert Molt.Log.read(owner) == []
+      assert Cultivar.Log.read(owner) == []
     end
   end
 end

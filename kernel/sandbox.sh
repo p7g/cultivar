@@ -12,41 +12,41 @@
 #     .github/, which are read-only. That makes the kernel boundary real, not a convention.
 #   - no home directory and no gateway state, so no keys or other secrets.
 #     Only system directories and the toolchain are visible, read-only.
-#   - a clean environment: only PATH, the locale and MOLT_* settings get in.
+#   - a clean environment: only PATH, the locale and CULTIVAR_* settings get in.
 #
 # Usage: kernel/sandbox.sh COMMAND [ARGS...]
 #
 # Environment:
-#   MOLT_SANDBOX      "on" (default) or "off". There is no silent fallback: if
+#   CULTIVAR_SANDBOX      "on" (default) or "off". There is no silent fallback: if
 #                     bubblewrap is missing and this is not "off", nothing runs.
-#   MOLT_SANDBOX_RO   extra directories to show read-only, separated by ":".
+#   CULTIVAR_SANDBOX_RO   extra directories to show read-only, separated by ":".
 #                     Needed when the toolchain lives under your home directory
 #                     through shims (asdf, mise): for example "$HOME/.asdf".
-#   MOLT_API_SOCKET   the gateway's socket file on the host, if there is one.
-#   MOLT_NODE_LINK_DIR  the directory of the link's socket files on the host, in a
+#   CULTIVAR_API_SOCKET   the gateway's socket file on the host, if there is one.
+#   CULTIVAR_NODE_LINK_DIR  the directory of the link's socket files on the host, in a
 #                     cluster (see kernel/link.exs). Set by kernel/run.sh.
 
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export MOLT_ROOT="$ROOT"
-export MOLT_DATA="${MOLT_DATA:-$ROOT/data}"
-mkdir -p "$MOLT_DATA"
+export CULTIVAR_ROOT="$ROOT"
+export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
+mkdir -p "$CULTIVAR_DATA"
 
-if [ "${MOLT_SANDBOX:-on}" = "off" ]; then
+if [ "${CULTIVAR_SANDBOX:-on}" = "off" ]; then
   exec "$@"
 fi
 
 if ! command -v bwrap >/dev/null 2>&1; then
   echo "sandbox: bubblewrap (bwrap) is not installed, so the node will not be started." >&2
-  echo "sandbox: install it, or set MOLT_SANDBOX=off to run with no sandbox at all." >&2
+  echo "sandbox: install it, or set CULTIVAR_SANDBOX=off to run with no sandbox at all." >&2
   exit 1
 fi
 
 # Every capability is dropped. This matters most when the sandbox is started by
 # root, which would otherwise keep them all and could simply remount the
 # read-only parts writable.
-args=(--die-with-parent --new-session --unshare-user --disable-userns --unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --cap-drop ALL --hostname molt)
+args=(--die-with-parent --new-session --unshare-user --disable-userns --unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --cap-drop ALL --hostname cultivar)
 
 # System directories, read-only. Nothing else from the host is visible unless listed below.
 for dir in /usr /bin /sbin /lib /lib32 /lib64 /libx32 /etc /opt /nix; do
@@ -84,51 +84,51 @@ for tool in erl elixir mix git; do
   done
 done
 
-IFS=':' read -r -a extra <<<"${MOLT_SANDBOX_RO:-}"
+IFS=':' read -r -a extra <<<"${CULTIVAR_SANDBOX_RO:-}"
 for dir in "${extra[@]}"; do
   [ -n "$dir" ] && [ -e "$dir" ] && args+=(--ro-bind "$dir" "$dir")
 done
 
 # The checkout: writable, with the kernel read-only on top.
 args+=(--bind "$ROOT" "$ROOT")
-case "$MOLT_DATA/" in "$ROOT"/*) ;; *) args+=(--bind "$MOLT_DATA" "$MOLT_DATA") ;; esac
+case "$CULTIVAR_DATA/" in "$ROOT"/*) ;; *) args+=(--bind "$CULTIVAR_DATA" "$CULTIVAR_DATA") ;; esac
 for item in kernel mix.exs mix.lock deps .github; do
   [ -e "$ROOT/$item" ] && args+=(--ro-bind "$ROOT/$item" "$ROOT/$item")
 done
 
 # The environment: nothing is inherited except what is named here.
-mkdir -p "$MOLT_DATA/home"
-args+=(--clearenv --setenv PATH "$PATH" --setenv HOME "$MOLT_DATA/home" --setenv LANG "${LANG:-C.UTF-8}" --setenv LC_ALL "${LC_ALL:-C.UTF-8}")
+mkdir -p "$CULTIVAR_DATA/home"
+args+=(--clearenv --setenv PATH "$PATH" --setenv HOME "$CULTIVAR_DATA/home" --setenv LANG "${LANG:-C.UTF-8}" --setenv LC_ALL "${LC_ALL:-C.UTF-8}")
 for name in TERM MIX_ENV ELIXIR_ERL_OPTIONS; do
   [ -n "${!name:-}" ] && args+=(--setenv "$name" "${!name}")
 done
-for name in $(compgen -e MOLT_); do
-  case "$name" in MOLT_STATE | MOLT_GATEWAY_* | MOLT_CLUSTER_* | MOLT_SANDBOX* | MOLT_API_SOCKET | MOLT_NODE_LINK_DIR | MOLT_NODE_COOKIE_FILE) ;; *) args+=(--setenv "$name" "${!name}") ;; esac
+for name in $(compgen -e CULTIVAR_); do
+  case "$name" in CULTIVAR_STATE | CULTIVAR_GATEWAY_* | CULTIVAR_CLUSTER_* | CULTIVAR_SANDBOX* | CULTIVAR_API_SOCKET | CULTIVAR_NODE_LINK_DIR | CULTIVAR_NODE_COOKIE_FILE) ;; *) args+=(--setenv "$name" "${!name}") ;; esac
 done
 
 # The gateway's socket, shown at a fixed place inside.
 shared=""
-if [ -n "${MOLT_API_SOCKET:-}" ]; then
-  shared="$(dirname "$MOLT_API_SOCKET")"
-  args+=(--ro-bind "$shared" /run/molt --setenv MOLT_API_SOCKET "/run/molt/$(basename "$MOLT_API_SOCKET")")
+if [ -n "${CULTIVAR_API_SOCKET:-}" ]; then
+  shared="$(dirname "$CULTIVAR_API_SOCKET")"
+  args+=(--ro-bind "$shared" /run/cultivar --setenv CULTIVAR_API_SOCKET "/run/cultivar/$(basename "$CULTIVAR_API_SOCKET")")
 fi
 
 # The link's sockets to the other nodes of a cluster, in the same place. They
 # are the node's only way to its peers; where each one leads is decided outside.
-if [ -n "${MOLT_NODE_LINK_DIR:-}" ]; then
+if [ -n "${CULTIVAR_NODE_LINK_DIR:-}" ]; then
   if [ -z "$shared" ]; then
-    args+=(--ro-bind "$MOLT_NODE_LINK_DIR" /run/molt)
-  elif [ "$shared" != "$MOLT_NODE_LINK_DIR" ]; then
+    args+=(--ro-bind "$CULTIVAR_NODE_LINK_DIR" /run/cultivar)
+  elif [ "$shared" != "$CULTIVAR_NODE_LINK_DIR" ]; then
     echo "sandbox: the gateway's socket and the link's sockets must be in the same directory" >&2
     exit 1
   fi
-  args+=(--setenv MOLT_NODE_LINK_DIR /run/molt)
+  args+=(--setenv CULTIVAR_NODE_LINK_DIR /run/cultivar)
 fi
 
 # The cluster's shared secret, as a file. Never as an argument or a variable
 # here: this command line can be read by every user of the machine.
-if [ -n "${MOLT_NODE_COOKIE_FILE:-}" ]; then
-  args+=(--ro-bind "$MOLT_NODE_COOKIE_FILE" /run/molt-cookie --setenv MOLT_NODE_COOKIE_FILE /run/molt-cookie)
+if [ -n "${CULTIVAR_NODE_COOKIE_FILE:-}" ]; then
+  args+=(--ro-bind "$CULTIVAR_NODE_COOKIE_FILE" /run/cultivar-cookie --setenv CULTIVAR_NODE_COOKIE_FILE /run/cultivar-cookie)
 fi
 
 exec bwrap "${args[@]}" --chdir "$ROOT" -- "$@"

@@ -1,4 +1,4 @@
-defmodule Molt.Eval do
+defmodule Cultivar.Eval do
   @moduledoc """
   Runs a string of Elixir code inside this node. The agent's only tool.
 
@@ -15,7 +15,7 @@ defmodule Molt.Eval do
   either `"value"` (inspected) or `"error"`.
 
   Options: `:timeout` in ms, `:max_heap_mb`, and `:turn`, a map naming the
-  conversation and eval this run belongs to, which `Molt.Promoter.promote/2`
+  conversation and eval this run belongs to, which `Cultivar.Promoter.promote/2`
   reads to know who is asking.
 
   One result is different from the rest: `%{"exec" => commit}`. It means the
@@ -23,8 +23,8 @@ defmodule Molt.Eval do
   not return; the turn carries on in the new code.
   """
   def run(code, opts \\ []) when is_binary(code) do
-    timeout = opts[:timeout] || Molt.Config.get(:eval_timeout_ms)
-    heap_words = div((opts[:max_heap_mb] || Molt.Config.get(:eval_max_heap_mb)) * 1_048_576, :erlang.system_info(:wordsize))
+    timeout = opts[:timeout] || Cultivar.Config.get(:eval_timeout_ms)
+    heap_words = div((opts[:max_heap_mb] || Cultivar.Config.get(:eval_max_heap_mb)) * 1_048_576, :erlang.system_info(:wordsize))
     {:ok, io} = StringIO.open("")
     caller = self()
     ref = make_ref()
@@ -37,7 +37,7 @@ defmodule Molt.Eval do
       spawn_link(fn ->
         Process.flag(:max_heap_size, %{size: heap_words, kill: true, error_logger: false})
         Process.group_leader(self(), io)
-        if opts[:turn], do: Process.put(:molt_turn, opts[:turn])
+        if opts[:turn], do: Process.put(:cultivar_turn, opts[:turn])
         send(caller, {ref, evaluate(code)})
       end)
 
@@ -50,7 +50,7 @@ defmodule Molt.Eval do
 
           outcome
 
-        {:EXIT, ^pid, {:molt_exec, commit}} ->
+        {:EXIT, ^pid, {:cultivar_exec, commit}} ->
           {:exec, commit}
 
         {:EXIT, ^pid, reason} ->
@@ -90,7 +90,7 @@ defmodule Molt.Eval do
           {:ok, inspect(value, pretty: true, limit: 200, printable_limit: 4_096)}
         catch
           # A promotion ends the eval by exiting. That is not an error to report.
-          :exit, {:molt_exec, _} = exec -> exit(exec)
+          :exit, {:cultivar_exec, _} = exec -> exit(exec)
           kind, reason -> {:error, Exception.format(kind, reason, __STACKTRACE__)}
         end
       end)

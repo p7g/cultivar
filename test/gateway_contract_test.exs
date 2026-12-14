@@ -1,22 +1,22 @@
-defmodule Molt.GatewayContractTest do
+defmodule Cultivar.GatewayContractTest do
   @moduledoc """
-  The contract between molt's own backends and the gateway's request policy, run on every promotion.
+  The contract between cultivar's own backends and the gateway's request policy, run on every promotion.
 
   The gateway (`kernel/gateway.exs`) is the owner's and a promotion cannot change it, so its own tests are tagged
-  `:kernel` and left out of a promotion (see `Molt.GatewayTest`). But a change to what the backends put in a request body
+  `:kernel` and left out of a promotion (see `Cultivar.GatewayTest`). But a change to what the backends put in a request body
   can add a field the gateway refuses, and then every model call fails. This starts the real gateway and sends it the
   bodies the backends build.
   """
   use ExUnit.Case
-  import Molt.GatewayHarness
+  import Cultivar.GatewayHarness
 
   setup do
-    Molt.GatewayHarness.state()
+    Cultivar.GatewayHarness.state()
   end
 
-  test "the requests molt's own backends build are forwarded unchanged", ctx do
+  test "the requests cultivar's own backends build are forwarded unchanged", ctx do
     upstream = upstream(200, %{"content" => []})
-    start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", "k"}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+    start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_OPENAI_KEY", "k"}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream}])
 
     raw = %{"role" => "assistant", "content" => "", "reasoning_content" => "r", "tool_calls" => [%{"id" => "c1", "type" => "function", "function" => %{"name" => "eval", "arguments" => "{\"code\":\"1\"}"}}]}
     blocks = [%{"type" => "thinking", "thinking" => "t", "signature" => "s"}, %{"type" => "tool_use", "id" => "c1", "name" => "eval", "input" => %{"code" => "1"}}]
@@ -34,11 +34,11 @@ defmodule Molt.GatewayContractTest do
       }
     end
 
-    anthropic = Molt.Model.Anthropic.to_wire(view.(%{"content" => blocks}))
+    anthropic = Cultivar.Model.Anthropic.to_wire(view.(%{"content" => blocks}))
     assert {200, _} = post(ctx.socket, "/v1/messages", anthropic, [{"anthropic-version", "2023-06-01"}])
     assert_receive {:upstream, _, ^anthropic}
 
-    openai = Molt.Model.OpenAI.to_wire(view.(%{"message" => raw}), model_id: "deepseek-flash")
+    openai = Cultivar.Model.OpenAI.to_wire(view.(%{"message" => raw}), model_id: "deepseek-flash")
     assert {200, _} = post(ctx.socket, "/chat/completions", openai)
     assert_receive {:upstream, _, ^openai}
   end

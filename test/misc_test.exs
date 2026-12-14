@@ -1,55 +1,55 @@
-defmodule Molt.RouterTest do
+defmodule Cultivar.RouterTest do
   use ExUnit.Case
 
   test "an explicit log wins; otherwise the source and its natural key decide" do
-    assert Molt.Router.route(%{"log" => "x", "source" => "slack", "key" => "k"}) == "x"
-    assert Molt.Router.route(%{"source" => "slack", "key" => "T1:C2:1699.5"}) == "slack:T1:C2:1699.5"
-    assert Molt.Router.route(%{"source" => "console"}) == "console"
+    assert Cultivar.Router.route(%{"log" => "x", "source" => "slack", "key" => "k"}) == "x"
+    assert Cultivar.Router.route(%{"source" => "slack", "key" => "T1:C2:1699.5"}) == "slack:T1:C2:1699.5"
+    assert Cultivar.Router.route(%{"source" => "console"}) == "console"
   end
 
   test "a delivery is appended once however often it is retried" do
-    key = Molt.Event.new_id()
+    key = Cultivar.Event.new_id()
     attrs = %{"source" => "hook", "key" => key, "type" => "note", "id" => "delivery-9", "body" => %{"n" => 1}}
-    assert {:ok, %{"log" => log, "id" => "delivery-9"}} = Molt.Router.deliver(attrs)
-    assert {:duplicate, _} = Molt.Router.deliver(attrs)
-    assert length(Molt.Log.read(log)) == 1
+    assert {:ok, %{"log" => log, "id" => "delivery-9"}} = Cultivar.Router.deliver(attrs)
+    assert {:duplicate, _} = Cultivar.Router.deliver(attrs)
+    assert length(Cultivar.Log.read(log)) == 1
   end
 end
 
-defmodule Molt.TrustTest do
+defmodule Cultivar.TrustTest do
   use ExUnit.Case
 
   test "the owner's and the system's own sources are trusted; everything else taints a log" do
     ours = for source <- ~w(console ui model eval promoter loop), do: %{"source" => source}
-    refute Molt.Trust.tainted?(ours)
-    assert Molt.Trust.tainted?(ours ++ [%{"source" => "slack:T:C:1"}])
-    assert Molt.Trust.tainted?([%{"source" => "consolex"}])
+    refute Cultivar.Trust.tainted?(ours)
+    assert Cultivar.Trust.tainted?(ours ++ [%{"source" => "slack:T:C:1"}])
+    assert Cultivar.Trust.tainted?([%{"source" => "consolex"}])
   end
 end
 
-defmodule Molt.BudgetTest do
+defmodule Cultivar.BudgetTest do
   use ExUnit.Case
 
   test "model calls are refused once the hour's cap is reached" do
-    T.with_env(:max_calls_per_hour, Molt.Budget.used() + 1, fn ->
-      assert {:ok, _} = Molt.Model.complete(%{system: "", messages: [%{role: "user", text: "hi"}]})
-      assert {:error, :model_call_budget_exhausted} = Molt.Model.complete(%{system: "", messages: [%{role: "user", text: "hi"}]})
+    T.with_env(:max_calls_per_hour, Cultivar.Budget.used() + 1, fn ->
+      assert {:ok, _} = Cultivar.Model.complete(%{system: "", messages: [%{role: "user", text: "hi"}]})
+      assert {:error, :model_call_budget_exhausted} = Cultivar.Model.complete(%{system: "", messages: [%{role: "user", text: "hi"}]})
     end)
   end
 end
 
-defmodule Molt.ConsoleTest do
+defmodule Cultivar.ConsoleTest do
   use ExUnit.Case
 
   test "say sends a message and returns what a console would show" do
-    assert Molt.Console.say("hello") == ["molt> echo: hello"]
-    assert ["[eval] 1 + 1", "[result ok] => 2", "molt> done: => 2"] = Molt.Console.say("eval: 1 + 1")
+    assert Cultivar.Console.say("hello") == ["cultivar> echo: hello"]
+    assert ["[eval] 1 + 1", "[result ok] => 2", "cultivar> done: => 2"] = Cultivar.Console.say("eval: 1 + 1")
   end
 
   test "multi-line text is indented so every entry starts with its tag" do
-    assert Molt.Console.render(%{"type" => "assistant", "body" => %{"text" => "a\nb", "evals" => []}}) == ["molt> a\n      b"]
-    assert Molt.Console.render(%{"type" => "message", "source" => "console", "body" => %{"text" => "x"}}) == nil
-    assert Molt.Console.render(%{"type" => "code_changed", "body" => %{"summary" => "s", "commit" => "c"}}) == "[code changed] s (c)"
+    assert Cultivar.Console.render(%{"type" => "assistant", "body" => %{"text" => "a\nb", "evals" => []}}) == ["cultivar> a\n      b"]
+    assert Cultivar.Console.render(%{"type" => "message", "source" => "console", "body" => %{"text" => "x"}}) == nil
+    assert Cultivar.Console.render(%{"type" => "code_changed", "body" => %{"summary" => "s", "commit" => "c"}}) == "[code changed] s (c)"
   end
 
   test "a TCP client can talk to the loop and cancel a turn" do
@@ -58,12 +58,12 @@ defmodule Molt.ConsoleTest do
     :gen_tcp.close(probe)
 
     T.with_env(:console_port, port, fn ->
-      start_supervised!(Molt.Console)
+      start_supervised!(Cultivar.Console)
       T.quiet_notices()
       {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false])
-      assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+      assert {:ok, "cultivar console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
       :gen_tcp.send(socket, "over tcp\n")
-      assert {:ok, "molt> echo: over tcp\n"} = :gen_tcp.recv(socket, 0, 5_000)
+      assert {:ok, "cultivar> echo: over tcp\n"} = :gen_tcp.recv(socket, 0, 5_000)
       key = T.hold_key()
       :gen_tcp.send(socket, "hold: #{key}\n")
       T.await_held(key)
@@ -74,17 +74,17 @@ defmodule Molt.ConsoleTest do
   end
 
   test "a client can talk to the loop over a socket file that only its owner can use" do
-    path = Path.join(System.tmp_dir!(), "molt-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+    path = Path.join(System.tmp_dir!(), "cultivar-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
 
     T.with_env(:console_socket, path, fn ->
-      start_supervised!(Molt.Console)
+      start_supervised!(Cultivar.Console)
       T.quiet_notices()
       assert %File.Stat{type: :other, mode: mode} = File.stat!(path)
       assert Bitwise.band(mode, 0o077) == 0
       {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :line, active: false])
-      assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+      assert {:ok, "cultivar console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
       :gen_tcp.send(socket, "over a socket file\n")
-      assert {:ok, "molt> echo: over a socket file\n"} = :gen_tcp.recv(socket, 0, 5_000)
+      assert {:ok, "cultivar> echo: over a socket file\n"} = :gen_tcp.recv(socket, 0, 5_000)
       :gen_tcp.close(socket)
     end)
 
@@ -92,18 +92,18 @@ defmodule Molt.ConsoleTest do
   end
 end
 
-defmodule Molt.ConsoleLineTest do
+defmodule Cultivar.ConsoleLineTest do
   use ExUnit.Case
 
   # Issue 10: with `packet: :line` and the default 1,460-byte buffer a long line arrived in pieces.
   defp with_console(fun) do
-    path = Path.join(System.tmp_dir!(), "molt-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+    path = Path.join(System.tmp_dir!(), "cultivar-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
 
     T.with_env(:console_socket, path, fn ->
-      start_supervised!(Molt.Console)
+      start_supervised!(Cultivar.Console)
       T.quiet_notices()
       {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :raw, active: false])
-      assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+      assert {:ok, "cultivar console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
 
       try do
         fun.(socket)
@@ -116,8 +116,8 @@ defmodule Molt.ConsoleLineTest do
 
   # Each connection starts a conversation of its own, so the message can be in any of them.
   defp messages_now(token) do
-    for id <- Molt.Conversations.ids(),
-        %{"type" => "message", "source" => "console", "body" => %{"text" => text}} <- Molt.Log.read(id),
+    for id <- Cultivar.Conversations.ids(),
+        %{"type" => "message", "source" => "console", "body" => %{"text" => text}} <- Cultivar.Log.read(id),
         text =~ token,
         do: text
   end
@@ -176,7 +176,7 @@ defmodule Molt.ConsoleLineTest do
   test "a line above the limit is refused with a reply and produces no message" do
     with_console(fn socket ->
       tok = token()
-      :ok = :gen_tcp.send(socket, tok <> String.duplicate("d", Molt.Console.max_line + 10) <> "\n")
+      :ok = :gen_tcp.send(socket, tok <> String.duplicate("d", Cultivar.Console.max_line + 10) <> "\n")
       assert {:ok, "error: that line is longer than" <> _} = :gen_tcp.recv(socket, 0, 5_000)
       assert messages(tok, 0) == []
 
@@ -187,11 +187,11 @@ defmodule Molt.ConsoleLineTest do
   end
 
   test "feed/3 keeps the unfinished tail and skips the rest of a refused line once" do
-    assert Molt.Console.feed({"", false}, "ab\ncd") == {[{:line, "ab"}], {"cd", false}}
-    assert Molt.Console.feed({"cd", false}, "e\n\nf\n") == {[{:line, "cde"}, {:line, ""}, {:line, "f"}], {"", false}}
-    assert {[:too_long], {"", true}} = Molt.Console.feed({"", false}, "123456", 5)
-    assert {[], {"", true}} = Molt.Console.feed({"", true}, "more")
-    assert {[{:line, "ok"}], {"", false}} = Molt.Console.feed({"", true}, "rest\nok\n")
-    assert {[:too_long, {:line, "ok"}], {"", false}} = Molt.Console.feed({"", false}, "123456\nok\n", 5)
+    assert Cultivar.Console.feed({"", false}, "ab\ncd") == {[{:line, "ab"}], {"cd", false}}
+    assert Cultivar.Console.feed({"cd", false}, "e\n\nf\n") == {[{:line, "cde"}, {:line, ""}, {:line, "f"}], {"", false}}
+    assert {[:too_long], {"", true}} = Cultivar.Console.feed({"", false}, "123456", 5)
+    assert {[], {"", true}} = Cultivar.Console.feed({"", true}, "more")
+    assert {[{:line, "ok"}], {"", false}} = Cultivar.Console.feed({"", true}, "rest\nok\n")
+    assert {[:too_long, {:line, "ok"}], {"", false}} = Cultivar.Console.feed({"", false}, "123456\nok\n", 5)
   end
 end

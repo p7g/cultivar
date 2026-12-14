@@ -1,22 +1,22 @@
-defmodule Molt.ConversationsTest do
+defmodule Cultivar.ConversationsTest do
   use ExUnit.Case
 
   @id ~r/\A\d{8}-\d{6}-[a-z2-7]{8}\z/
 
   # A conversation log with some events, `at` seconds in the past.
   defp conversation(texts, at \\ 0) do
-    id = Molt.Conversations.new_id()
+    id = Cultivar.Conversations.new_id()
     ts = DateTime.utc_now() |> DateTime.add(-at, :second) |> DateTime.to_iso8601()
 
     for text <- texts do
-      {:ok, _} = Molt.Log.append(Molt.Event.new(id, "console", "message", %{"text" => text}, %{"ts" => ts}))
+      {:ok, _} = Cultivar.Log.append(Cultivar.Event.new(id, "console", "message", %{"text" => text}, %{"ts" => ts}))
     end
 
     id
   end
 
   test "an id is short, readable, sorts by time and is unique" do
-    ids = for _ <- 1..2000, do: Molt.Conversations.new_id()
+    ids = for _ <- 1..2000, do: Cultivar.Conversations.new_id()
     assert Enum.all?(ids, &Regex.match?(@id, &1))
     assert String.length(hd(ids)) == 24
     # Most of these are made in the same second, so this is the random part's doing alone.
@@ -25,24 +25,24 @@ defmodule Molt.ConversationsTest do
     early = "20240101-000000-aaaa"
     late = "20240101-000001-aaaa"
     assert Enum.sort([late, early]) == [early, late]
-    assert Molt.Conversations.new_id() >= Calendar.strftime(DateTime.utc_now(), "%Y%m%d-") <> "000000"
+    assert Cultivar.Conversations.new_id() >= Calendar.strftime(DateTime.utc_now(), "%Y%m%d-") <> "000000"
   end
 
   test "a new id is not one that has a log" do
     # the check is on the log: an id that exists is never handed out again
     id = conversation(["x"])
-    assert Molt.Log.read(id) != []
-    refute Molt.Conversations.new_id() == id
+    assert Cultivar.Log.read(id) != []
+    refute Cultivar.Conversations.new_id() == id
   end
 
   test "only `console` and ids of that form are conversations" do
-    assert Molt.Conversations.conversation?("console")
-    assert Molt.Conversations.conversation?("20240101-000000-ab23")
-    refute Molt.Conversations.conversation?("notices")
-    refute Molt.Conversations.conversation?("job-1")
-    refute Molt.Conversations.conversation?("node:a:console")
-    refute Molt.Conversations.conversation?("20240101-000000-AB23")
-    refute Molt.Conversations.conversation?(nil)
+    assert Cultivar.Conversations.conversation?("console")
+    assert Cultivar.Conversations.conversation?("20240101-000000-ab23")
+    refute Cultivar.Conversations.conversation?("notices")
+    refute Cultivar.Conversations.conversation?("job-1")
+    refute Cultivar.Conversations.conversation?("node:a:console")
+    refute Cultivar.Conversations.conversation?("20240101-000000-AB23")
+    refute Cultivar.Conversations.conversation?(nil)
   end
 
   test "list is newest first, counts messages, and a promotion's announcement is not activity" do
@@ -51,16 +51,16 @@ defmodule Molt.ConversationsTest do
     old = conversation(["first words of the old one", "second"], -(x - 500))
     new = conversation(["the new one"], -x)
     # every log gets a code_changed on a promotion: it must not make the old conversation the latest
-    {:ok, _} = Molt.Log.append(Molt.Event.new(old, "promoter", "code_changed", %{"summary" => "s"}))
+    {:ok, _} = Cultivar.Log.append(Cultivar.Event.new(old, "promoter", "code_changed", %{"summary" => "s"}))
 
-    ids = for c <- Molt.Conversations.list(), c.id in [old, new], do: c.id
+    ids = for c <- Cultivar.Conversations.list(), c.id in [old, new], do: c.id
     assert ids == [new, old]
-    summary = Enum.find(Molt.Conversations.list(), &(&1.id == old))
+    summary = Enum.find(Cultivar.Conversations.list(), &(&1.id == old))
     assert summary.messages == 2
     assert summary.first == "first words of the old one"
-    assert Molt.Conversations.latest() == new
+    assert Cultivar.Conversations.latest() == new
 
-    table = Molt.Conversations.table()
+    table = Cultivar.Conversations.table()
     assert table =~ ~r/#{old}\s+\d{4}-\d\d-\d\d \d\d:\d\d UTC\s+2 msgs\s+first words of the old one/
   end
 
@@ -68,42 +68,42 @@ defmodule Molt.ConversationsTest do
     a = "20240102-030405-aaaa"
     b = "20240102-030405-aabb"
     c = "20240102-990000-cccc"
-    for id <- [a, b, c], do: Molt.Log.append(Molt.Event.new(id, "console", "message", %{"text" => "x"}))
+    for id <- [a, b, c], do: Cultivar.Log.append(Cultivar.Event.new(id, "console", "message", %{"text" => "x"}))
 
-    assert Molt.Conversations.resolve(a) == {:ok, a}
-    assert Molt.Conversations.resolve("20240102-99") == {:ok, c}
-    assert {:error, ambiguous} = Molt.Conversations.resolve("20240102-0304")
+    assert Cultivar.Conversations.resolve(a) == {:ok, a}
+    assert Cultivar.Conversations.resolve("20240102-99") == {:ok, c}
+    assert {:error, ambiguous} = Cultivar.Conversations.resolve("20240102-0304")
     assert ambiguous =~ a and ambiguous =~ b
-    assert {:error, "no conversation starts with nope" <> _} = Molt.Conversations.resolve("nope")
-    assert {:error, "usage" <> _} = Molt.Conversations.resolve("  ")
+    assert {:error, "no conversation starts with nope" <> _} = Cultivar.Conversations.resolve("nope")
+    assert {:error, "usage" <> _} = Cultivar.Conversations.resolve("  ")
     # logs that are not conversations cannot be named
-    assert {:error, _} = Molt.Conversations.resolve("notices")
-    assert {:error, _} = Molt.Conversations.resolve("test:")
+    assert {:error, _} = Cultivar.Conversations.resolve("notices")
+    assert {:error, _} = Cultivar.Conversations.resolve("test:")
   end
 end
 
-defmodule Molt.ConsoleSessionTest do
+defmodule Cultivar.ConsoleSessionTest do
   use ExUnit.Case
 
   @id ~r/\d{8}-\d{6}-[a-z2-7]{8}/
 
   # A conversation log with some events, `at` seconds in the past.
   defp conversation(texts, at) do
-    id = Molt.Conversations.new_id()
+    id = Cultivar.Conversations.new_id()
     ts = DateTime.utc_now() |> DateTime.add(-at, :second) |> DateTime.to_iso8601()
 
     for text <- texts do
-      {:ok, _} = Molt.Log.append(Molt.Event.new(id, "console", "message", %{"text" => text}, %{"ts" => ts}))
+      {:ok, _} = Cultivar.Log.append(Cultivar.Event.new(id, "console", "message", %{"text" => text}, %{"ts" => ts}))
     end
 
     id
   end
 
   defp with_console(fun) do
-    path = Path.join(System.tmp_dir!(), "molt-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+    path = Path.join(System.tmp_dir!(), "cultivar-console-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
 
     T.with_env(:console_socket, path, fn ->
-      start_supervised!(Molt.Console)
+      start_supervised!(Cultivar.Console)
       T.quiet_notices()
 
       try do
@@ -137,35 +137,35 @@ defmodule Molt.ConsoleSessionTest do
 
   test "a connection starts a new conversation, and its log exists only once a message is sent" do
     with_console(fn connect ->
-      before = Molt.Conversations.ids() |> Enum.sort()
+      before = Cultivar.Conversations.ids() |> Enum.sort()
       {socket, greeting} = connect.()
-      assert greeting =~ "molt console."
+      assert greeting =~ "cultivar console."
       assert greeting =~ "new conversation"
       assert greeting =~ "/continue" and greeting =~ "/resume" and greeting =~ "/logs"
       quiet(socket)
-      assert Enum.sort(Molt.Conversations.ids()) == before
+      assert Enum.sort(Cultivar.Conversations.ids()) == before
 
       send_line(socket, "hello there")
-      assert line(socket) == "molt> echo: hello there"
-      [id] = Molt.Conversations.ids() -- before
+      assert line(socket) == "cultivar> echo: hello there"
+      [id] = Cultivar.Conversations.ids() -- before
       assert id =~ ~r/\A#{Regex.source(@id)}\z/
-      assert [%{"source" => "console", "body" => %{"text" => "hello there"}}] = Enum.filter(Molt.Log.read(id), &(&1["type"] == "message"))
+      assert [%{"source" => "console", "body" => %{"text" => "hello there"}}] = Enum.filter(Cultivar.Log.read(id), &(&1["type"] == "message"))
       :gen_tcp.close(socket)
     end)
   end
 
   test "each connection has its own, and /new starts another one on the same connection" do
     with_console(fn connect ->
-      before = Molt.Conversations.ids()
+      before = Cultivar.Conversations.ids()
       {a, _} = connect.()
       {b, _} = connect.()
       send_line(a, "in a")
-      assert line(a) == "molt> echo: in a"
+      assert line(a) == "cultivar> echo: in a"
       send_line(b, "in b")
-      assert line(b) == "molt> echo: in b"
+      assert line(b) == "cultivar> echo: in b"
       quiet(a)
       quiet(b)
-      assert length(Molt.Conversations.ids() -- before) == 2
+      assert length(Cultivar.Conversations.ids() -- before) == 2
 
       send_line(a, "/new")
       assert line(a) =~ "new conversation"
@@ -174,8 +174,8 @@ defmodule Molt.ConsoleSessionTest do
       send_line(a, "/later x")
       assert line(a) =~ "no conversation yet"
       send_line(a, "again in a")
-      assert line(a) == "molt> echo: again in a"
-      assert length(Molt.Conversations.ids() -- before) == 3
+      assert line(a) == "cultivar> echo: again in a"
+      assert length(Cultivar.Conversations.ids() -- before) == 3
       :gen_tcp.close(a)
       :gen_tcp.close(b)
     end)
@@ -186,8 +186,8 @@ defmodule Molt.ConsoleSessionTest do
       {socket, _} = connect.()
       tok = "logs-token-#{System.unique_integer([:positive])} and some more words"
       send_line(socket, tok)
-      assert line(socket) == "molt> echo: " <> tok
-      [id] = Molt.Conversations.ids() |> Enum.filter(&(Molt.Log.read(&1) |> Enum.any?(fn e -> e["body"]["text"] == tok end)))
+      assert line(socket) == "cultivar> echo: " <> tok
+      [id] = Cultivar.Conversations.ids() |> Enum.filter(&(Cultivar.Log.read(&1) |> Enum.any?(fn e -> e["body"]["text"] == tok end)))
 
       send_line(socket, "/logs")
       assert line(socket) == "conversations, newest first:"
@@ -203,7 +203,7 @@ defmodule Molt.ConsoleSessionTest do
       # Dated in the future, so that conversations other tests left behind are all older than these.
       x = 10_000_000 + System.unique_integer([:monotonic, :positive]) * 1000
       old = conversation(["an old question"], -(x - 500))
-      Molt.Log.append(Molt.Event.new(old, "model", "assistant", %{"text" => "an old answer", "evals" => []}))
+      Cultivar.Log.append(Cultivar.Event.new(old, "model", "assistant", %{"text" => "an old answer", "evals" => []}))
       newer = conversation(["the newest one"], -x)
 
       {socket, _} = connect.()
@@ -214,15 +214,15 @@ defmodule Molt.ConsoleSessionTest do
 
       # a message goes to the attached conversation
       send_line(socket, "more")
-      assert line(socket) == "molt> echo: more"
-      assert Enum.any?(Molt.Log.read(newer), &(&1["body"]["text"] == "more"))
+      assert line(socket) == "cultivar> echo: more"
+      assert Enum.any?(Cultivar.Log.read(newer), &(&1["body"]["text"] == "more"))
 
       send_line(socket, "/resume " <> String.slice(old, 0, 18))
       assert line(socket) =~ "attached to #{old}: 1 messages"
-      assert ["| ...", "| you: an old question", "| molt> an old answer"] = for(_ <- 1..3, do: line(socket))
+      assert ["| ...", "| you: an old question", "| cultivar> an old answer"] = for(_ <- 1..3, do: line(socket))
       send_line(socket, "later one")
-      assert line(socket) == "molt> echo: later one"
-      assert Enum.any?(Molt.Log.read(old), &(&1["body"]["text"] == "later one"))
+      assert line(socket) == "cultivar> echo: later one"
+      assert Enum.any?(Cultivar.Log.read(old), &(&1["body"]["text"] == "later one"))
 
       send_line(socket, "/resume no-such-thing")
       assert line(socket) =~ "no conversation starts with no-such-thing"
@@ -244,9 +244,9 @@ defmodule Molt.ConsoleSessionTest do
       end
 
       send_line(a, "from a")
-      assert line(a) == "molt> echo: from a"
+      assert line(a) == "cultivar> echo: from a"
       assert line(b) == "[console, another connection] from a"
-      assert line(b) == "molt> echo: from a"
+      assert line(b) == "cultivar> echo: from a"
       quiet(a)
       :gen_tcp.close(a)
       :gen_tcp.close(b)
@@ -255,53 +255,53 @@ defmodule Molt.ConsoleSessionTest do
 
   test "/continue with nothing to continue says so" do
     # no other conversation can be created in between: the check is on the function behind the command
-    {conn, reply} = Molt.Console.handle("/resume zzzz-never", %{log: nil, token: "t"})
+    {conn, reply} = Cultivar.Console.handle("/resume zzzz-never", %{log: nil, token: "t"})
     assert conn.log == nil
     assert {:error, "no conversation starts with" <> _} = reply
   end
 end
 
-defmodule Molt.NoticesTest do
+defmodule Cultivar.NoticesTest do
   use ExUnit.Case
 
-  @loops Molt.Loops
+  @loops Cultivar.Loops
 
   test "a notice starts no loop and no turn" do
     T.quiet_notices()
-    {:ok, event} = Molt.Notices.add("note", "something for the owner", %{}, id: "test-#{System.unique_integer([:positive])}")
+    {:ok, event} = Cultivar.Notices.add("note", "something for the owner", %{}, id: "test-#{System.unique_integer([:positive])}")
     assert event["log"] == "notices"
-    refute Molt.Event.wake?(event)
+    refute Cultivar.Event.wake?(event)
     # even delivered like a message, the log has no loop and nobody answers
-    Molt.Router.deliver(%{"log" => "notices", "source" => "console", "type" => "message", "body" => %{"text" => "hi"}})
+    Cultivar.Router.deliver(%{"log" => "notices", "source" => "console", "type" => "message", "body" => %{"text" => "hi"}})
     Process.sleep(150)
     assert Registry.lookup(@loops, "notices") == []
-    refute Enum.any?(Molt.Log.read("notices"), &(&1["type"] == "assistant"))
+    refute Enum.any?(Cultivar.Log.read("notices"), &(&1["type"] == "assistant"))
   end
 
   test "which notices were shown is derived from the log" do
     T.quiet_notices()
-    assert Molt.Notices.unseen() == []
-    {:ok, a} = Molt.Notices.add("note", "first", %{}, id: "n-#{System.unique_integer([:positive])}")
-    {:ok, b} = Molt.Notices.add("note", "second", %{}, id: "n-#{System.unique_integer([:positive])}")
-    assert Enum.map(Molt.Notices.unseen(), & &1["id"]) == [a["id"], b["id"]]
+    assert Cultivar.Notices.unseen() == []
+    {:ok, a} = Cultivar.Notices.add("note", "first", %{}, id: "n-#{System.unique_integer([:positive])}")
+    {:ok, b} = Cultivar.Notices.add("note", "second", %{}, id: "n-#{System.unique_integer([:positive])}")
+    assert Enum.map(Cultivar.Notices.unseen(), & &1["id"]) == [a["id"], b["id"]]
 
-    Molt.Notices.mark_shown([a])
-    assert Enum.map(Molt.Notices.unseen(), & &1["id"]) == [b["id"]]
+    Cultivar.Notices.mark_shown([a])
+    assert Enum.map(Cultivar.Notices.unseen(), & &1["id"]) == [b["id"]]
     # the marker is an event in the log: nothing else keeps it
-    assert Enum.any?(Molt.Log.read("notices"), &(&1["type"] == "notices_shown" and &1["body"]["through"] == a["id"]))
+    assert Enum.any?(Cultivar.Log.read("notices"), &(&1["type"] == "notices_shown" and &1["body"]["through"] == a["id"]))
     # marking twice, or marking something older, changes nothing
-    Molt.Notices.mark_shown([a])
-    assert Enum.map(Molt.Notices.unseen(), & &1["id"]) == [b["id"]]
-    assert :ok = Molt.Notices.mark_shown([])
-    Molt.Notices.mark_shown([b])
-    assert Molt.Notices.unseen() == []
-    assert Enum.take(Enum.map(Molt.Notices.recent(2), & &1["id"]), -2) == [a["id"], b["id"]]
+    Cultivar.Notices.mark_shown([a])
+    assert Enum.map(Cultivar.Notices.unseen(), & &1["id"]) == [b["id"]]
+    assert :ok = Cultivar.Notices.mark_shown([])
+    Cultivar.Notices.mark_shown([b])
+    assert Cultivar.Notices.unseen() == []
+    assert Enum.take(Enum.map(Cultivar.Notices.recent(2), & &1["id"]), -2) == [a["id"], b["id"]]
   end
 
   test "Promoter.report_failure writes a notice, and tells the conversation that made the change if there is one" do
     T.quiet_notices()
-    {:ok, _} = Molt.Notices.add("probe", "probe", %{}, id: "probe-#{System.unique_integer([:positive])}")
-    path = Path.join(Molt.Config.get(:data_dir), "last_promotion.json")
+    {:ok, _} = Cultivar.Notices.add("probe", "probe", %{}, id: "probe-#{System.unique_integer([:positive])}")
+    path = Path.join(Cultivar.Config.get(:data_dir), "last_promotion.json")
     on_exit(fn -> File.rm(path) end)
     owner = T.log()
 
@@ -314,7 +314,7 @@ defmodule Molt.NoticesTest do
       assert note["body"]["text"] =~ "a risky change"
       assert note["body"]["text"] =~ other
       assert note["body"]["text"] =~ if(log, do: "made from conversation #{owner}", else: "made outside a conversation")
-      refute Enum.any?(Molt.Log.read("notices"), &(&1["type"] == "assistant"))
+      refute Enum.any?(Cultivar.Log.read("notices"), &(&1["type"] == "assistant"))
     end
 
     report = T.await(owner, &Enum.find(&1, fn e -> e["source"] == "promoter" and e["type"] == "message" end))
@@ -324,20 +324,20 @@ defmodule Molt.NoticesTest do
   test "a divergence is a notice, written once however often it is noticed" do
     T.quiet_notices()
     theirs = String.duplicate("f", 40)
-    Molt.Cluster.Sync.record_divergence("peer-x", theirs)
-    Molt.Cluster.Sync.record_divergence("peer-x", theirs)
-    found = Enum.filter(Molt.Notices.all(), &(&1["body"]["kind"] == "cluster_diverged" and &1["body"]["commits"]["peer-x"] == theirs))
+    Cultivar.Cluster.Sync.record_divergence("peer-x", theirs)
+    Cultivar.Cluster.Sync.record_divergence("peer-x", theirs)
+    found = Enum.filter(Cultivar.Notices.all(), &(&1["body"]["kind"] == "cluster_diverged" and &1["body"]["commits"]["peer-x"] == theirs))
     assert length(found) == 1
     assert hd(found)["body"]["text"] =~ "have diverged"
-    assert Molt.Notices.unseen() |> Enum.any?(&(&1["id"] == hd(found)["id"]))
+    assert Cultivar.Notices.unseen() |> Enum.any?(&(&1["id"] == hd(found)["id"]))
   end
 
   describe "on the console" do
     defp with_console(fun) do
-      path = Path.join(System.tmp_dir!(), "molt-notices-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+      path = Path.join(System.tmp_dir!(), "cultivar-notices-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
 
       T.with_env(:console_socket, path, fn ->
-        start_supervised!(Molt.Console)
+        start_supervised!(Cultivar.Console)
 
         try do
           fun.(path)
@@ -349,7 +349,7 @@ defmodule Molt.NoticesTest do
 
     defp connect(path) do
       {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :line, active: false])
-      {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+      {:ok, "cultivar console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
       socket
     end
 
@@ -363,21 +363,21 @@ defmodule Molt.NoticesTest do
     test "unseen notices are shown when a connection opens, once; new ones as they arrive; /notices lists them" do
       T.quiet_notices()
       tok = "unseen-#{System.unique_integer([:positive])}"
-      Molt.Notices.add("note", "waiting for you " <> tok, %{}, id: "n-" <> tok)
+      Cultivar.Notices.add("note", "waiting for you " <> tok, %{}, id: "n-" <> tok)
 
       with_console(fn path ->
         first = connect(path)
         assert line(first) == "[notice] waiting for you " <> tok
-        assert Molt.Notices.unseen() == []
+        assert Cultivar.Notices.unseen() == []
         :gen_tcp.close(first)
 
         second = connect(path)
         assert {:error, :timeout} = :gen_tcp.recv(second, 0, 200)
 
         live = "live-#{System.unique_integer([:positive])}"
-        Molt.Notices.add("note", "arrived " <> live, %{}, id: "n-" <> live)
+        Cultivar.Notices.add("note", "arrived " <> live, %{}, id: "n-" <> live)
         assert line(second) == "[notice] arrived " <> live
-        T.await("notices", fn _ -> Molt.Notices.unseen() == [] end)
+        T.await("notices", fn _ -> Cultivar.Notices.unseen() == [] end)
 
         :gen_tcp.send(second, "/notices\n")
         assert line(second) == "recent notices, oldest first:"

@@ -1,7 +1,7 @@
-defmodule Molt.GatewayHarness do
+defmodule Cultivar.GatewayHarness do
   @moduledoc """
   Runs the real gateway (`kernel/gateway.exs`) as its own OS process, in front of a stand-in for the model API.
-  Shared by `Molt.GatewayTest` (tagged `:kernel`, left out of a promotion) and `Molt.GatewayContractTest` (always run).
+  Shared by `Cultivar.GatewayTest` (tagged `:kernel`, left out of a promotion) and `Cultivar.GatewayContractTest` (always run).
   Loaded by test_helper.exs; call these from inside a test, since they use `on_exit` and send to `self()`.
   """
 
@@ -13,7 +13,7 @@ defmodule Molt.GatewayHarness do
 
   @doc "A fresh state directory holding the Anthropic key. Returns what a test's context needs."
   def state do
-    state = Path.join(System.tmp_dir!(), "molt-gateway-#{System.pid()}-#{System.unique_integer([:positive])}")
+    state = Path.join(System.tmp_dir!(), "cultivar-gateway-#{System.pid()}-#{System.unique_integer([:positive])}")
     File.mkdir_p!(state)
     File.write!(Path.join(state, "anthropic_key"), @key <> "\n")
     on_exit(fn -> File.rm_rf!(state) end)
@@ -22,7 +22,7 @@ defmodule Molt.GatewayHarness do
 
 
   def env(ctx, upstream, extra) do
-    [{"MOLT_STATE", ctx.state}, {"MOLT_GATEWAY_UPSTREAM", upstream}, {"ANTHROPIC_API_KEY", nil}, {"MOLT_GATEWAY_OPENAI_KEY", nil}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", nil}, {"HTTPS_PROXY", nil}, {"https_proxy", nil}] ++ extra
+    [{"CULTIVAR_STATE", ctx.state}, {"CULTIVAR_GATEWAY_UPSTREAM", upstream}, {"ANTHROPIC_API_KEY", nil}, {"CULTIVAR_GATEWAY_OPENAI_KEY", nil}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", nil}, {"HTTPS_PROXY", nil}, {"https_proxy", nil}] ++ extra
   end
 
   def start_gateway(ctx, upstream, extra \\ []) do

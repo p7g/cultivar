@@ -1,7 +1,7 @@
-defmodule Molt.ClusterSyncUnitTest do
+defmodule Cultivar.ClusterSyncUnitTest do
   use ExUnit.Case
 
-  alias Molt.Cluster.Sync
+  alias Cultivar.Cluster.Sync
 
   test "outside a cluster the promotion lock is nothing, and there is nothing to release twice" do
     assert Sync.lock() == {:ok, nil}
@@ -36,20 +36,20 @@ defmodule Molt.ClusterSyncUnitTest do
   end
 
   test "the pause before a failure that can change by itself is tried again grows, and stops growing" do
-    assert Enum.map(1..4, &Molt.Cluster.backoff_ms(&1, 60_000)) == [120_000, 240_000, 480_000, 960_000]
-    assert Molt.Cluster.backoff_ms(40, 60_000) == 3_600_000
-    assert Molt.Cluster.backoff_ms(1, 7_200_000) == 7_200_000
-    assert Enum.map(0..3, &Molt.Cluster.resync_ms(&1, 5_000, 60_000)) == [5_000, 10_000, 20_000, 40_000]
-    assert Molt.Cluster.resync_ms(10, 5_000, 60_000) == 60_000
+    assert Enum.map(1..4, &Cultivar.Cluster.backoff_ms(&1, 60_000)) == [120_000, 240_000, 480_000, 960_000]
+    assert Cultivar.Cluster.backoff_ms(40, 60_000) == 3_600_000
+    assert Cultivar.Cluster.backoff_ms(1, 7_200_000) == 7_200_000
+    assert Enum.map(0..3, &Cultivar.Cluster.resync_ms(&1, 5_000, 60_000)) == [5_000, 10_000, 20_000, 40_000]
+    assert Cultivar.Cluster.resync_ms(10, 5_000, 60_000) == 60_000
   end
 
   test "a peer's note is shown to the console and to the model, and does not wake a loop" do
-    event = Molt.Event.new("l", "promoter", "peer_promotion", %{"text" => "peer b took it"})
-    refute Molt.Event.wake?(event)
-    assert Molt.Console.render(event) == "[cluster] peer b took it"
-    assert [%{role: "user", text: "[the cluster: peer b took it]"}] = Molt.Context.messages([event])
+    event = Cultivar.Event.new("l", "promoter", "peer_promotion", %{"text" => "peer b took it"})
+    refute Cultivar.Event.wake?(event)
+    assert Cultivar.Console.render(event) == "[cluster] peer b took it"
+    assert [%{role: "user", text: "[the cluster: peer b took it]"}] = Cultivar.Context.messages([event])
 
-    diverged = Molt.Event.new("l", "promoter", "event", %{"kind" => "cluster_diverged", "text" => "they differ"})
-    assert Molt.Console.render(diverged) == "[cluster] they differ"
+    diverged = Cultivar.Event.new("l", "promoter", "event", %{"kind" => "cluster_diverged", "text" => "they differ"})
+    assert Cultivar.Console.render(diverged) == "[cluster] they differ"
   end
 end
