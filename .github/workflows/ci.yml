@@ -146,6 +146,9 @@ jobs:
         run: |
           test "$(id -u)" != 0
           kernel/sandbox.sh sh -c 'echo "inside the sandbox as uid $(id -u)"'
+          # The toolchain must work in there too, or the node never comes up and the test only says so after minutes.
+          kernel/sandbox.sh elixir -e 'IO.puts("elixir #{System.version()} on OTP #{System.otp_release()} works inside the sandbox")'
+          kernel/sandbox.sh sh -c 'cd "$0" && mix help >/dev/null && echo "mix works inside the sandbox"' "$PWD"
 
       - name: Test --only sandbox
         run: mix test --only sandbox 2>&1 | tee "$RUNNER_TEMP/ci-out/sandbox.txt"
@@ -259,6 +262,9 @@ jobs:
         run: |
           test "$(id -u)" != 0
           kernel/sandbox.sh sh -c 'echo "inside the sandbox as uid $(id -u)"'
+          # The toolchain must work in there too, or the node never comes up and the test only says so after minutes.
+          kernel/sandbox.sh elixir -e 'IO.puts("elixir #{System.version()} on OTP #{System.otp_release()} works inside the sandbox")'
+          kernel/sandbox.sh sh -c 'cd "$0" && mix help >/dev/null && echo "mix works inside the sandbox"' "$PWD"
           # The nodes reach each other as 127.0.0.2, 127.0.0.3 on their own loopback (kernel/node.sh).
           ip -4 addr show dev lo
 

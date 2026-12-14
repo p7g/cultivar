@@ -72,7 +72,10 @@ shown() { case "$1" in /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib* |
 for tool in erl elixir mix git; do
   path="$(command -v "$tool")" || { echo "sandbox: $tool is not on PATH" >&2; exit 1; }
   real="$(readlink -f "$path")"
-  for dir in "$(dirname "$path")" "$(dirname "$(dirname "$real")")"; do
+  # The directory it is on PATH in, the installation that holds that (an Erlang
+  # installation's bin/ is a script that needs the lib/ and erts-*/ next to it),
+  # and the same for wherever a symlink leads.
+  for dir in "$(dirname "$path")" "$(dirname "$(dirname "$path")")" "$(dirname "$(dirname "$real")")"; do
     shown "$dir" || args+=(--ro-bind "$dir" "$dir")
   done
 done
