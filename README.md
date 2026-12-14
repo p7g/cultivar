@@ -130,7 +130,7 @@ from one node to the rest.
 | --- | --- | --- |
 | `~/.molt/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
-| `kernel/`, `mix.exs` | gateway, sandbox, watchdog, smoke test, invariants | you; read-only to the node |
+| `kernel/`, `mix.exs`, `.github/` | gateway, sandbox, watchdog, smoke test, invariants, CI | you; read-only to the node |
 | everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
 
 **The live checkout belongs to the node, including its git history.** Don't run

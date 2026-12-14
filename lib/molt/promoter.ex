@@ -23,7 +23,8 @@ defmodule Molt.Promoter do
   use GenServer
 
   # Paths only the owner changes, by hand. See kernel/INVARIANTS.md.
-  @kernel ["kernel/", "mix.exs", "mix.lock", "deps/"]
+  # .github/ is here because a workflow runs on GitHub with the repository's own token once the owner pushes.
+  @kernel ["kernel/", "mix.exs", "mix.lock", "deps/", ".github/"]
 
   # What a promotion runs of the unit suite. Tests tagged `:kernel` (the kernel gateway's own, which a promotion
   # cannot change) are left out; the owner's plain `mix test` runs them.

@@ -8,8 +8,8 @@
 #   - no network at all. The only ways across the boundary are two socket
 #     files: the gateway's (for model calls) and the console's.
 #   - no view of other processes, so nothing outside can be signalled or read.
-#   - the checkout is writable, except kernel/, mix.exs, mix.lock and deps/,
-#     which are read-only. That makes the kernel boundary real, not a convention.
+#   - the checkout is writable, except kernel/, mix.exs, mix.lock, deps/ and
+#     .github/, which are read-only. That makes the kernel boundary real, not a convention.
 #   - no home directory and no gateway state, so no keys or other secrets.
 #     Only system directories and the toolchain are visible, read-only.
 #   - a clean environment: only PATH, the locale and MOLT_* settings get in.
@@ -85,7 +85,7 @@ done
 # The checkout: writable, with the kernel read-only on top.
 args+=(--bind "$ROOT" "$ROOT")
 case "$MOLT_DATA/" in "$ROOT"/*) ;; *) args+=(--bind "$MOLT_DATA" "$MOLT_DATA") ;; esac
-for item in kernel mix.exs mix.lock deps; do
+for item in kernel mix.exs mix.lock deps .github; do
   [ -e "$ROOT/$item" ] && args+=(--ro-bind "$ROOT/$item" "$ROOT/$item")
 done
 

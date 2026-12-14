@@ -17,7 +17,8 @@ cannot change it through the promoter.
 3. **The kernel is not yours to change.**
    `kernel/`, `mix.exs`, `mix.lock` and `deps/` are the parts that recover the
    system when you break it and that stop a bad change from passing its own
-   tests. The promoter refuses changes to them, and in the sandbox they are
+   tests. `.github/` is frozen too: its workflows run on GitHub with the
+   repository's own token. The promoter refuses changes to them, and in the sandbox they are
    read-only. If one needs to change, explain why and ask the owner to do it.
 
 4. **The log is append-only and its envelope is stable.**

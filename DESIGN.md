@@ -74,7 +74,7 @@ not "repair in place".
 
 ### The kernel (outside the node, frozen)
 
-Everything under `kernel/`, plus `mix.exs`, `mix.lock` and `deps/`. The promoter
+Everything under `kernel/`, plus `mix.exs`, `mix.lock`, `deps/` and `.github/` (a workflow runs on GitHub with the repository's own token once the owner pushes). The promoter
 refuses any change that touches these, and inside the sandbox they are mounted
 read-only, so the node cannot change them directly either. Only a human changes
 them, by hand.
