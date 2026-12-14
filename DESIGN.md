@@ -113,7 +113,9 @@ them, by hand.
   refuses the rest, including kinds that do not exist yet. Only the owner can
   widen the lists (`MOLT_GATEWAY_TOOLS`, `MOLT_GATEWAY_BETAS`,
   `MOLT_GATEWAY_FIELDS`). What it sends upstream is the request as it read and
-  checked it, encoded again, never the node's own bytes.
+  checked it, encoded again, never the node's own bytes. The lists say what is
+  known to be safe, not what is proven safe: a provider could give an allowed
+  field a new meaning that reaches outside, and the gateway would not notice.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container. The node,
   and everything it starts, runs through it.
 - `kernel/link.exs` joins nodes on different machines into one cluster while
@@ -123,7 +125,8 @@ them, by hand.
 - `kernel/watchdog.sh` runs as a separate OS process, outside the sandbox. It
   starts the node and watches its heartbeat. If the node dies or goes quiet
   while unverified code is checked out, it resets the source to the `last-good`
-  tag and restarts.
+  tag and restarts. It guards against bugs, not against a hostile node: it
+  trusts the `last-good` tag, which the node can move.
 - `kernel/smoke_test.exs` is the frozen test every change must pass in a fresh
   VM before it is promoted. It exists so the agent cannot make a change pass by
   weakening the tests.
@@ -150,7 +153,25 @@ whenever the node restarts) and `data/home` as its home directory. Two socket fi
 calls, and the console's, for the owner. In a cluster there is also one socket
 file per peer, and one the node listens on, which only the link uses. The gateway's state directory
 (`~/.molt` by default) holds the key, the budget counters and the usage log,
-and is not visible inside at all.
+and is not visible inside at all. Data can still leave through the sockets: to
+the model provider in prompts, and to the owner through the console.
+
+The sandbox is bubblewrap, so it exists on Linux only. With `MOLT_SANDBOX=off`
+(on macOS, for example) the key is still kept out of the node's environment,
+but nothing stops the node reading the key file or using the network.
+
+The checkout, git history included, belongs to the node. Running git or mix on
+it from outside the sandbox would run whatever the node planted there (hooks,
+git configuration, code) with the owner's privileges, so the owner uses
+`kernel/sandbox.sh git ...` or fetches into a separate clone. A kernel change
+the node commits is refused by the promoter but would take effect if a person
+checked it out from outside, so it is read first.
+
+A boundary is only as good as the test that tries to cross it. The sandbox was
+first written without dropping capabilities, which passed every write test and
+still let a node started by root remount the kernel writable.
+`test/sandbox_test.exs` tries that and every other escape anyone has thought
+of, and grows when someone thinks of another.
 
 ## The event envelope
 
@@ -304,6 +325,10 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   A `queued` event is held until the turn has ended (see "Steering and
   follow-ups"). `cancel` is the exception: it kills the running turn.
 - After a code change each loop rebuilds its state at the next turn boundary.
+- An eval cut off by a crash or a cancel is not run again. The model is told it
+  was interrupted and that its effects are unknown.
+- The view puts events in the order the model experienced them (by `seen`),
+  not in log order. Anything that shows a log to a person does the same.
 
 ## A cluster of nodes
 
@@ -338,6 +363,10 @@ boundary without giving the node a network.
   reads every request.)
 - The node is told its own name and its peers' names, never their addresses.
   It cannot add a peer: the list is in the launcher's environment, outside.
+- The inside half needs loopback addresses beyond 127.0.0.1, which Linux has.
+  Without the sandbox (macOS) they must be added by hand, and the node there has
+  a network of its own, so the peer list is not enforced. A cluster is only as
+  closed as its sandboxes.
 - The cluster's shared secret (`~/.molt/cookie`) reaches the node as a file,
   never on a command line. It is not what keeps strangers out. The peer list,
   and the access rules of the network between the machines, are.
@@ -445,6 +474,11 @@ is needed to fix everything else: if the agent can still think, run code,
 promote and hear from the owner, any other breakage is one commit away from
 being reverted.
 
+Other conversations run on the new code from the moment it is loaded; only the
+promoting one has been checked against the real model. A promotion made outside
+a turn, or from a process an eval started, has no conversation to check and
+gets no canary.
+
 To shorten the time before such breakage is noticed, a turn that ends in an
 error within half an hour of a promotion is reported to the conversation that
 made the change, once per failing conversation and commit. The same report is
@@ -465,6 +499,12 @@ are reloaded, so a process waiting inside an unchanged module is not disturbed.
 Hot loading is an optimisation here, not a safety feature. Everything that
 decides whether a change is safe happens in fresh processes before it. What hot
 loading buys is that other conversations are not interrupted by a promotion.
+
+The BEAM keeps one previous version of a module, so replacing a module a second
+time kills any process still running the oldest one. A promoting eval ends at
+its promotion and is never caught by this; a turn elsewhere that sits through
+two promotions of a module it is running in is killed and rebuilt from its log,
+like any crashed process.
 
 ## Security
 
@@ -492,6 +532,14 @@ can do.
   human approval. This is the least settled part of the design.
 - **No loop combines private data, untrusted content and a way to send data
   out.**
+- **Rules inside the node are conventions.** The trust gate is enforced by
+  `Molt.Loop` and the in-node budget by `Molt.Budget`, and a trusted loop could
+  change either. The gate holds because a tainted loop cannot run code to change
+  it; the gateway's budget is the real one.
+- **Eval results are trusted because eval sees only the sandbox.** Anything
+  that lets outside content into the sandbox (a tainted loop that can run code
+  and write files, a download, a provider-run tool) must carry its label with
+  it, or the label is lost on the way through.
 - **The interface is the root of trust.** Events from it count as the owner. It
   binds to localhost and is reached through Tailscale Serve, which supplies the
   visitor's identity. The node itself stays off the tailnet.
@@ -530,91 +578,6 @@ The model already knows Elixir. The prompt is mostly about its situation:
 
 Start small and add guidance only when the logs show a specific failure,
 recording the reason next to each addition.
-
-## Known limits
-
-Of the sandbox and gateway:
-
-- **The link's outside half connects to a socket file the node controls.** In a
-  cluster, a connection from a peer is handed to `$MOLT_DATA/link/in.sock`. The
-  outside half checks that this is a socket before connecting, but the node owns
-  the directory and can swap a symbolic link in between the check and the
-  connect. The outside half runs as the owner with no sandbox, so a peer could
-  then reach any socket the owner can (a session bus, a Docker socket). Do not
-  run a cluster until this is fixed: the outside half should accept connections
-  that the inside half makes to a socket in a directory only the outside can
-  write, instead of connecting into the node's directory.
-- **Results of provider-run tools do not taint a log.** If the owner allows one
-  (`MOLT_GATEWAY_TOOLS`, such as `web_search`), its results arrive inside the
-  model's reply, whose source is `model`, which is trusted. `Molt.Trust` has to
-  count them as untrusted before any such tool is allowed.
-- **The cluster's body half is tested on one machine only.** The tests use real
-  nodes on the loopback, each with its own checkout. A promotion check on a peer
-  takes as long as a promotion does, and the promoting node waits for the
-  peers only in the background. Nodes on different histories are not merged.
-- **The link has been run on one machine only**, with TCP on the loopback
-  standing in for the network between machines. It has not been run between
-  real machines, across Erlang versions, or with a laptop asleep for hours.
-- **The link's inside half needs loopback addresses beyond 127.0.0.1.** Linux
-  has them. With `MOLT_SANDBOX=off` on macOS they must be added by hand, and
-  there the node also has a network of its own, so the peer list is not
-  enforced. A cluster is only as closed as its sandboxes.
-- **The request policy is a list of what is known to be safe, not a proof.**
-  It reflects the two providers' APIs as read in December 2026. A provider
-  could give an already-allowed field a new meaning that reaches outside, and
-  the gateway would not notice. Text sent to the model can also still name a
-  URL; that is harmless only as long as no provider-run tool is allowed.
-- **Linux only.** The sandbox uses bubblewrap. On macOS the system runs with
-  `MOLT_SANDBOX=off`: the key is still kept out of the node's environment, but
-  nothing stops the node reading the key file or using the network.
-- **The checkout belongs to the node, including its git history.** Do not run
-  git or mix on the live checkout from outside the sandbox: a compromised node
-  could have planted hooks, git configuration or code that those tools would
-  run with your privileges. Use `kernel/sandbox.sh git ...`, or fetch from it
-  into a separate clone. For the same reason, kernel files are protected from
-  direct writes, but a node could commit a change to them, and that change
-  would take effect if a person later checked it out from outside. Review
-  before you do. A stronger layout would run the kernel from a separate,
-  owner-controlled clone; that is not built.
-- **The watchdog guards against bugs, not against a hostile node.** It trusts
-  the `last-good` tag, which the node can move.
-- **No resource limits.** The node can fill the disk or exhaust memory.
-- **Data can still leave through the two sockets:** to the model provider in
-  prompts, and to the owner through the console.
-- **The sandbox is only as good as its test.** It was first written without
-  dropping capabilities, which passed every write test and still let a node
-  started by root remount the kernel writable. `test/sandbox_test.exs` now
-  tries that and the other escapes it could think of. Add to it when you think
-  of another.
-
-Of the body:
-
-- The in-node budget is a convention, and it resets on restart. The gateway's
-  budget is the real one.
-- The trust gate is enforced by `Molt.Loop`, which a trusted loop could change.
-  It holds against tainted loops because they have no eval at all.
-- Eval results are labelled trusted. Eval cannot fetch outside content today, but
-  it can read any file in the sandbox, so anything that lets untrusted content
-  be written to a file (a tainted loop that can run code, a download) needs the
-  file labelled too, or the label is lost on the way through.
-- Compaction (see above) estimates sizes from characters (4 per token), does not count
-  the system prompt or tool definition in the keep budget, and cannot shrink a single
-  message that is larger than the window.
-- An eval that is cut off by a crash or a cancel is not re-run. The model is told
-  it was interrupted and that its effects are unknown.
-- A subprocess that outlives its timeout is abandoned, not killed.
-- The BEAM keeps one previous version of a module. Replacing a module a second
-  time kills any process still running the oldest version. A promoting eval
-  ends at the promotion, so it is never caught by this, but a turn in another
-  conversation that sits through two promotions of a module it is running in
-  will be killed and rebuilt from the log.
-- During a promotion, other conversations run on the new code from the moment
-  it is loaded. It has passed the tests and the canary by then, but only the
-  promoting conversation has been checked against the real model.
-- A promotion made outside a turn, or from a process an eval started, has no
-  conversation to check, so it gets no canary.
-- The view puts events in the order the model experienced them, using `seen`,
-  not in log order. Anything that reads a log for display should do the same.
 
 ## What molt is expected to improve itself
 
