@@ -74,6 +74,8 @@ defmodule Molt.Console do
   def render(%{"type" => "queued", "body" => %{"text" => text}}), do: "[queued] " <> indent(text)
   def render(%{"type" => "message", "source" => "console"}), do: nil
   def render(%{"type" => "message", "source" => source, "body" => %{"text" => text}}), do: "[#{source}] " <> indent(text)
+  def render(%{"type" => "peer_promotion", "body" => %{"text" => text}}), do: "[cluster] " <> indent(text)
+  def render(%{"type" => "event", "body" => %{"kind" => "cluster_diverged", "text" => text}}), do: "[cluster] " <> indent(text)
   def render(_), do: nil
 
   defp indent(text), do: String.replace(text, "\n", "\n      ")
@@ -144,7 +146,7 @@ defmodule Molt.Console do
 
     Molt.Log.subscribe(@log)
     :inet.setopts(socket, active: true)
-    :gen_tcp.send(socket, "molt console. Type a message, /later <text> to queue a follow-up, /compact [focus] to compact the context, or /cancel to stop the current turn.\n")
+    :gen_tcp.send(socket, "molt console. Type a message, /later <text> to queue a follow-up, /compact [focus] to compact the context, /nodes to see the cluster, or /cancel to stop the current turn.\n")
     loop(socket)
   end
 
@@ -189,10 +191,11 @@ defmodule Molt.Console do
     * `/cancel`    -> a `cancel` event
     * `/compact` or `/compact <focus>` -> a `compact_request` event: the loop compacts its context at the next safe point
     * `/later <text>` -> a `queued` event: a follow-up, delivered when the current turn has finished
+    * `/nodes`     -> `{:info, text}`: this node, its peers, which are connected and each one's commit (see `Molt.Cluster`)
     * a bare `/later` -> nothing is sent; returns `{:error, usage}`
     * anything else -> a `message` event
 
-  Returns `:ok` or `{:error, text}` for the console to show.
+  Returns `:ok`, or `{:error, text}` / `{:info, text}` for the console to show.
   """
   def handle_line(line, log \\ @log) do
     case String.trim(line) do
@@ -210,6 +213,9 @@ defmodule Molt.Console do
       "/compact " <> focus ->
         Molt.Compact.request(log, String.trim(focus))
         :ok
+
+      "/nodes" ->
+        {:info, Molt.Cluster.report()}
 
       "/later" ->
         {:error, "usage: /later <text>"}
@@ -237,7 +243,7 @@ defmodule Molt.Console do
               :too_long -> {:error, "error: that line is longer than #{@max_line} bytes; it was not sent"}
             end
 
-          with {:error, text} <- reply, do: :gen_tcp.send(socket, text <> "\n")
+          with {kind, text} when kind in [:error, :info] <- reply, do: :gen_tcp.send(socket, text <> "\n")
         end
 
         Molt.Console.loop(socket, state)

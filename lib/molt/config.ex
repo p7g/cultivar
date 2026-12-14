@@ -78,6 +78,26 @@ defmodule Molt.Config do
   # Idle compaction only happens if the last reported context size is above this.
   defp default(:idle_compact_floor_tokens), do: int("MOLT_IDLE_COMPACT_FLOOR_TOKENS", 30_000)
 
+  # Cluster (see `Molt.Cluster`). Without a name the node is not in a cluster and nothing below is used.
+  # This node's own name, from MOLT_NODE_NAME (the kernel's launcher sets it).
+  defp default(:node_name), do: System.get_env("MOLT_NODE_NAME")
+  # The peers' names, from MOLT_NODE_PEERS (comma-separated). A name is the node molt@NAME.molt; a name with an @ is taken as a whole node name.
+  defp default(:node_peers), do: (System.get_env("MOLT_NODE_PEERS") || "") |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+  # How often a peer that is not connected is tried again, in ms (MOLT_CLUSTER_RETRY_MS).
+  defp default(:cluster_retry_ms), do: int("MOLT_CLUSTER_RETRY_MS", 5_000)
+  # The time limit of a plain call to a peer (asking its commit, say), in ms (MOLT_CLUSTER_CALL_MS).
+  defp default(:cluster_call_ms), do: int("MOLT_CLUSTER_CALL_MS", 5_000)
+
+  # How long a promotion waits for the cluster-wide promotion lock before failing, in ms (MOLT_CLUSTER_LOCK_MS).
+  defp default(:cluster_lock_ms), do: int("MOLT_CLUSTER_LOCK_MS", 300_000)
+  # How long the promoting node waits for one peer to check and load a commit (smoke test, unit tests, load), in ms (MOLT_CLUSTER_ADOPT_MS).
+  defp default(:cluster_adopt_ms), do: int("MOLT_CLUSTER_ADOPT_MS", 600_000)
+  # How often a node compares its commit with every connected peer's, besides when a peer connects, in ms (MOLT_CLUSTER_SYNC_MS).
+  defp default(:cluster_sync_ms), do: int("MOLT_CLUSTER_SYNC_MS", 60_000)
+  # What a peer does to check a commit it is offered: `:real` runs the smoke test and the unit tests in fresh VMs.
+  # Only tests set anything else (see `Molt.Promoter.adopt/2`); there is no environment variable on purpose.
+  defp default(:adopt_checks), do: :real
+
   defp int(var, fallback) do
 
     case System.get_env(var) do

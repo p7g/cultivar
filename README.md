@@ -153,6 +153,13 @@ For the kernel (never passed to the node):
 | `MOLT_CLUSTER_LISTEN` | none | `address:port` the other machines connect to. An address of this machine, not a name and not `0.0.0.0` |
 | `MOLT_CLUSTER_PEERS` | none | the other machines, as `name=host:port,name=host:port`. The node is told the names only |
 | `MOLT_NODE_TICK` | `20` | seconds, roughly, before a peer that has gone silent is noticed |
+| `MOLT_NODE_NAME` | unset | this node's name for the body's cluster code, such as `a` (the Erlang node is `molt@a.molt`). Setting it turns it on |
+| `MOLT_NODE_PEERS` | none | the other nodes' names, comma-separated |
+| `MOLT_CLUSTER_RETRY_MS` | `5000` | how often missing peers are connected again |
+| `MOLT_CLUSTER_CALL_MS` | `5000` | time limit of a call to another node |
+| `MOLT_CLUSTER_LOCK_MS` | `300000` | how long a promotion waits for the cluster's promotion lock |
+| `MOLT_CLUSTER_ADOPT_MS` | `600000` | how long the promoting node waits for one peer to check and load a commit |
+| `MOLT_CLUSTER_SYNC_MS` | `60000` | how often a node compares its commit with every connected peer's |
 | `MOLT_SANDBOX` | `on` | `on` or `off` |
 | `MOLT_SANDBOX_RO` | none | extra read-only directories, `:`-separated; needed if your Elixir comes from shims under your home directory, e.g. `$HOME/.asdf` |
 
