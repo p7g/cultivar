@@ -9,25 +9,48 @@ defmodule Molt.Model.Fake do
     * `eval: <code>`            -> asks for that code to be evaluated
     * `sleep: <ms>`             -> waits, then replies `slept`
     * `fail`                    -> returns an error
+    * `cutoff`                  -> a reply cut off at the output limit with nothing in it; `cutoff-twice` is cut off again after the note that follows; `cutoff-eval: <code>` is cut off with an eval call
+    * the note that follows a cut-off reply -> `continued` (or a second cut-off, see `cutoff-twice`)
     * `toolong...`              -> a "prompt is too long" error, until the view starts with a compaction summary
     * a compaction request (see `Molt.Compact`) -> a summary; `FAKE_FAIL`, `FAKE_EVAL` and `FAKE_TOO_LONG` in its focus text make it fail, ask for an eval anyway, or say the prompt is too long
-    * with the `:fake_usage` setting on, every reply reports a usage (the view's characters over four)
+    * with the `:fake_usage` setting on, every reply reports a usage (the view's characters over four); `{:full, n}` counts the system prompt and
+      reasoning blocks too, at `n` characters per token, so a test can give a conversation a rate other than four
+    * with the `:fake_max_prompt` setting (characters of message text and eval code, system prompt not counted), a request above it is refused
+      with the API's "prompt is too long" error, summary requests included
     * anything else             -> replies `echo: <the text>`
   """
   @behaviour Molt.Model
 
   @impl true
   def complete(%{messages: messages} = view) do
-    reply = complete_(view)
+    max = Application.get_env(:molt, :fake_max_prompt)
+
+    if is_integer(max) and chars(messages) > max do
+      {:error, {:http, 400, ~s({"error":{"message":"prompt is too long: #{chars(messages)} characters > #{max} maximum"}})}}
+    else
+      with_usage(view, complete_(view))
+    end
+  end
+
+  defp chars(messages), do: Enum.sum(for m <- messages, do: String.length(Map.get(m, :text, "")) + Enum.sum(for e <- Map.get(m, :evals, []), do: String.length(e["code"])))
+
+  defp with_usage(%{messages: messages} = view, reply) do
     # Reports a usage only when asked to (`:fake_usage`), so that most tests see an empty `extra`.
     # The size is the view's characters over four, which is what compaction estimates with.
-    if Application.get_env(:molt, :fake_usage) do
-      with {:ok, r} <- reply do
-        chars = Enum.sum(for m <- messages, do: String.length(Map.get(m, :text, "")) + Enum.sum(for e <- Map.get(m, :evals, []), do: String.length(e["code"])))
-        {:ok, %{r | extra: Map.put(r.extra, "usage", %{"input_tokens" => div(chars, 4) + 10, "output_tokens" => 5})}}
-      end
-    else
-      reply
+    case Application.get_env(:molt, :fake_usage) do
+      {:full, per_token} ->
+        with {:ok, r} <- reply do
+          total = String.length(view.system) + Enum.sum(Enum.map(messages, &Molt.Compact.message_chars/1))
+          {:ok, %{r | extra: Map.put(r.extra, "usage", %{"input_tokens" => round(total / per_token), "output_tokens" => 5})}}
+        end
+
+      on when on in [nil, false] ->
+        reply
+
+      _ ->
+        with {:ok, r} <- reply do
+          {:ok, %{r | extra: Map.put(r.extra, "usage", %{"input_tokens" => div(chars(messages), 4) + 10, "output_tokens" => 5})}}
+        end
     end
   end
 
@@ -51,6 +74,12 @@ defmodule Molt.Model.Fake do
           true -> reply("## Goal\nfake summary" <> if(instruction =~ "update", do: " (updated)", else: "") <> "\n" <> (instruction |> String.split("\n") |> Enum.filter(&(&1 =~ "FOCUS:")) |> Enum.join("\n")))
         end
 
+      # The note `Molt.Context` puts after a cut-off reply (it starts "[your", so it is the last message here).
+      %{role: "user", text: "[your previous reply was cut off" <> _} ->
+        if Enum.any?(messages, &match?(%{role: "user", text: "cutoff-twice" <> _}, &1)), do: cut_off(), else: reply("continued")
+
+      %{role: "user", text: "cutoff-eval: " <> code} -> cut_off([%{"id" => "fake-" <> Molt.Event.new_id(), "code" => code}])
+      %{role: "user", text: "cutoff" <> _} -> cut_off()
       %{role: "result", text: text} -> reply("done: " <> text)
       %{role: "user", text: "eval: " <> code} -> reply("", [%{"id" => "fake-" <> Molt.Event.new_id(), "code" => code}])
       %{role: "user", text: "sleep: " <> ms} -> (Process.sleep(String.to_integer(String.trim(ms))); reply("slept"))
@@ -61,6 +90,9 @@ defmodule Molt.Model.Fake do
       _ -> reply("echo:")
     end
   end
+
+  # A reply that stopped at the output limit: with nothing in it (it was reasoning), or with an eval call that may be incomplete.
+  defp cut_off(evals \\ []), do: {:ok, %{text: "", evals: evals, extra: %{"truncated" => true, "stop_reason" => "max_tokens"}}}
 
   defp reply(text, evals \\ []), do: {:ok, %{text: text, evals: evals, extra: %{}}}
 end

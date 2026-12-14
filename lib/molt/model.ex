@@ -48,6 +48,15 @@ defmodule Molt.Model do
   defp int(n) when is_integer(n), do: n
   defp int(_), do: 0
 
+  @doc """
+  True if a reply (its `extra`, as stored in an `assistant` event) was cut off at the output limit.
+  Both backends set `extra["truncated"]` to true in that case (Anthropic: `stop_reason` "max_tokens";
+  Chat Completions: `finish_reason` "length") and leave the key out otherwise. A cut-off reply is never
+  acted on: see `Molt.Loop` and `Molt.Context`.
+  """
+  def truncated?(%{"truncated" => true}), do: true
+  def truncated?(_), do: false
+
   @doc "The backend module in use."
 
   def backend do

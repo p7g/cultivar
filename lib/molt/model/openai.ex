@@ -18,7 +18,8 @@ defmodule Molt.Model.OpenAI do
       `MOLT_API_KEY`) — a direct connection. The request goes to
       `<api_base>/chat/completions` with `Authorization: Bearer <key>`.
 
-  No `max_tokens` is sent and nothing is streamed. Caching is automatic on this
+  `max_tokens` is sent only if the `:max_output_tokens` setting is given (or the `:max_tokens` option of `complete/2`),
+  and nothing is streamed. Caching is automatic on this
   API, so there are no breakpoints. The arguments of a tool call arrive as a JSON
   string and may be malformed; a call that cannot be understood becomes an eval
   that fails with an explanation, so that the model hears about it in the normal way.
@@ -63,14 +64,27 @@ defmodule Molt.Model.OpenAI do
 
   @doc "Translates a view into a Chat Completions request body."
   def to_wire(%{system: system, messages: messages}, opts \\ []) do
-    %{
+    body = %{
       "model" => opts[:model_id] || Molt.Config.get(:model_id),
       "messages" => [%{"role" => "system", "content" => non_empty(system)} | messages |> Enum.map(&wire_message/1) |> arrange()],
       "tools" => [@eval_tool]
     }
+
+    case opts[:max_tokens] || Molt.Config.get(:max_output_tokens) do
+      nil -> body
+      limit -> Map.put(body, "max_tokens", limit)
+    end
   end
 
   # A reply that came from this API goes back exactly as it arrived.
+  # The one exception: a reply cut off at the limit (`finish_reason` "length") with no tool calls and no content
+  # (it was still reasoning) gets "(empty)" as its content, since an assistant message with neither is refused.
+  # Its `reasoning_content`, and every other key, stay as they arrived.
+  defp wire_message(%{role: "assistant", extra: %{"message" => %{"role" => "assistant"} = raw, "truncated" => true}}) do
+    raw = if List.wrap(raw["tool_calls"]) == [] and not (is_binary(raw["content"]) and String.trim(raw["content"]) != ""), do: Map.put(raw, "content", "(empty)"), else: raw
+    {:assistant, raw, for(%{"id" => id} <- List.wrap(raw["tool_calls"]), do: id)}
+  end
+
   defp wire_message(%{role: "assistant", extra: %{"message" => %{"role" => "assistant"} = raw}}) do
     {:assistant, raw, for(%{"id" => id} <- List.wrap(raw["tool_calls"]), do: id)}
   end
@@ -120,6 +134,8 @@ defmodule Molt.Model.OpenAI do
     text = if is_binary(message["content"]), do: message["content"], else: ""
     evals = for call <- List.wrap(message["tool_calls"]), do: eval(call)
     extra = %{"message" => message, "finish_reason" => choice["finish_reason"], "usage" => response["usage"]}
+    # The backend-neutral flag (see `Molt.Model.truncated?/1`); left out of ordinary replies.
+    extra = if choice["finish_reason"] == "length", do: Map.put(extra, "truncated", true), else: extra
     {:ok, %{text: text, evals: evals, extra: extra}}
   end
 

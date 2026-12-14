@@ -37,16 +37,28 @@ defmodule Molt.Compact do
       the latest `compacted` or `compact_skipped` event, so a stale size from before a
       compaction never triggers another one, and a failed attempt is not repeated
       until a new call has reported;
-    * the model call fails because the prompt is too long: compact, retry once;
+    * the model call fails because the prompt is too long: compact, retry once (the summary is then written from a reduced request, see below);
     * idle (trigger `"idle"`): see `Molt.Loop`. A loop that has gone quiet sets a timer for a little before
       the prompt cache's lifetime ends, counted from the start of its last model call; if it is still idle
       then and the last size is above `:idle_compact_floor_tokens`, it compacts, so the summary call still
       reads the old prefix from the cache. Only if `:idle_compact` is on (default: only with `:cache_ttl` "1h").
 
+  ## When the view does not fit
+
+  A summary is normally asked for by sending the whole view plus an instruction. If the prompt was too long
+  (trigger `"too_long"`), or that call is itself refused as too long, the summary is written from a reduced
+  request instead: the system prompt, the earlier summary (if there is one), and only the covered part of the
+  conversation, shortened to `:compact_summary_budget_tokens` (`reduce/2`): each message's text and each eval's code
+  and result keep their first and last lines and say how much was left out; the oldest are cut hardest. Reasoning
+  blocks are not sent. The `compacted` event is recorded as usual, with `body.reduced` true. If the reduced
+  request is refused too, `compact_skipped` says so (`failed` true) and nothing is retried: the turn ends with one error.
+
   ## The cut
 
-  The newest part stays verbatim, up to `:compact_keep_tokens` (estimated at four
-  characters per token; the newest message is always kept). The cut then moves
+  The newest part stays verbatim, up to `:compact_keep_tokens` (the newest message is always kept). Tokens are
+  estimated from what is actually sent: the text of messages, the code of eval calls and the reasoning blocks of
+  replies (`message_chars/1`), converted at the rate the last model call showed (`tokens_per_char/1`; four
+  characters per token if no call has reported a size yet). The cut then moves
   back (keeping more) to a place that is valid: everything before it is a prefix
   of the view order (see `Molt.Context.ordered/1`), and no reply is separated from
   the results of its evals. A cut in the middle of a turn is allowed. If no valid
@@ -54,6 +66,11 @@ defmodule Molt.Compact do
   """
 
   @prefix "[context compaction] "
+  # Tokens per character when no call has reported a size (four characters per token), and the range a calibration may give.
+  @default_ratio 0.25
+  @ratio_range {0.125, 1.0}
+  # A reported size below this says little about characters per token (the fixed part of the prompt dominates).
+  @calibrate_from 1_000
   @max_listed 200
 
   @doc "The start of the instruction that asks for a summary. The fake model keys on it."
@@ -148,10 +165,12 @@ defmodule Molt.Compact do
   @doc """
   Works out where to cut. Returns `{:ok, plan}` with `covers` (the id of the last
   covered event), `index`, `kept` (messages left verbatim) and `covered_chars`, or
-  `{:nothing, reason}`. Options: `:keep_tokens`.
+  `{:nothing, reason}`. Options: `:keep_tokens`. `covered_chars` and the kept part are counted as `message_chars/1`,
+  and turned into tokens at `tokens_per_char/1`.
   """
   def plan(events, opts \\ []) do
-    keep_chars = (opts[:keep_tokens] || Molt.Config.get(:compact_keep_tokens)) * 4
+    ratio = tokens_per_char(events)
+    keep_chars = round((opts[:keep_tokens] || Molt.Config.get(:compact_keep_tokens)) / ratio)
     n = length(events)
     results = Molt.Context.results(events)
     start = case Molt.Context.compaction(events), do: ({_, i} -> i; nil -> -1)
@@ -163,7 +182,7 @@ defmodule Molt.Compact do
          k when is_integer(k) and k > start <- candidates |> Enum.filter(&(&1 <= j and &1 > start)) |> Enum.max(fn -> nil end),
          covered when covered > 0 <- sizes |> Enum.slice((start + 1)..k//1) |> Enum.sum() do
       kept = events |> Enum.drop(k + 1) |> Enum.flat_map(&Molt.Context.event_messages(&1, results))
-      {:ok, %{covers: Enum.at(events, k)["id"], index: k, kept: length(kept), covered_chars: covered}}
+      {:ok, %{covers: Enum.at(events, k)["id"], index: k, kept: length(kept), covered_chars: covered, tokens_per_char: ratio}}
     else
       :fits -> {:nothing, "everything after the previous compaction fits in the part that is kept verbatim"}
       _ -> {:nothing, "no place to cut that leaves anything new to summarise (replies and their eval results cannot be separated)"}
@@ -206,9 +225,147 @@ defmodule Molt.Compact do
     for k <- 0..(n - 1)//1, MapSet.member?(prefix, k), not Enum.any?(spans, fn {a, last} -> a <= k and k < last end), do: k
   end
 
-  defp chars(%{role: "assistant", text: text, evals: evals}), do: String.length(text) + Enum.sum(for e <- evals, do: String.length(e["code"] || ""))
-  defp chars(%{text: text}), do: String.length(text)
-  defp chars(_), do: 0
+  @doc """
+  The characters a message adds to a request: its text, the code of its eval calls and, for a reply, the reasoning
+  blocks that go back with it (their text and signatures; a reply that was cut off sends none). This is what is
+  counted for "kept verbatim", so that reasoning is not free.
+  """
+  def message_chars(%{role: "assistant", text: text, evals: evals} = message) do
+    String.length(text) + Enum.sum(for e <- evals, do: String.length(e["code"] || "")) + reasoning_chars(Map.get(message, :extra))
+  end
+
+  def message_chars(%{text: text}), do: String.length(text)
+  def message_chars(_), do: 0
+
+  defp chars(message), do: message_chars(message)
+
+  defp reasoning_chars(%{"truncated" => true}), do: 0
+
+  defp reasoning_chars(%{"content" => blocks}) when is_list(blocks) do
+    Enum.sum(for %{"type" => type} = b <- blocks, type in ["thinking", "redacted_thinking"], key <- ["thinking", "signature", "data"], is_binary(b[key]), do: String.length(b[key]))
+  end
+
+  defp reasoning_chars(%{"message" => %{"reasoning_content" => text}}) when is_binary(text), do: String.length(text)
+  defp reasoning_chars(_), do: 0
+
+  @doc """
+  How many tokens a character is worth in this conversation, from the size the newest model call reported: that
+  size over the characters of the view that call was made on (system prompt and messages, counted as `message_chars/1`).
+  Four characters per token if no call has reported a size, or if the size is small (below #{@calibrate_from} tokens, where
+  the fixed part of the prompt makes the ratio meaningless); always within #{inspect(@ratio_range)}.
+  """
+  def tokens_per_char(events) do
+    with {j, size} when size >= @calibrate_from <- newest_reported(events),
+         log when is_binary(log) <- Enum.at(events, j)["log"],
+         view = Molt.Context.build(log, Enum.take(events, j)),
+         chars when chars > 0 <- String.length(view.system) + Enum.sum(Enum.map(view.messages, &message_chars/1)) do
+      {low, high} = @ratio_range
+      (size / chars) |> max(low) |> min(high)
+    else
+      _ -> @default_ratio
+    end
+  end
+
+  defp newest_reported(events) do
+    events
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      {%{"type" => "assistant", "extra" => extra}, i} -> if size = Molt.Model.context_size(extra), do: {i, size}
+      _ -> nil
+    end)
+  end
+
+  @doc """
+  Shortens a list of view messages to about `budget` characters, for the reduced summary request. An earlier summary
+  (the first message, if it is one) is kept unless it alone is over a third of the budget. Every other message keeps
+  the first and last lines of its text, of each eval's code and of each result, with a note of how much was left
+  out. The limit per message grows from the oldest (the hardest cut) to the newest (four times as generous); it is
+  the largest that fits the budget, so nothing is cut if everything fits. Replies lose their reasoning blocks.
+  """
+  def reduce(messages, budget) do
+    {pinned, rest} =
+      case messages do
+        [%{role: "user", text: "[The earlier part of this conversation was compacted" <> _} = summary | rest] -> {[cut_message(summary, div(budget, 3))], rest}
+        _ -> {[], messages}
+      end
+
+    available = budget - Enum.sum(Enum.map(pinned, &message_chars/1))
+    n = length(rest)
+    weight = fn i -> 1 + 3 * i / max(n - 1, 1) end
+    cost = fn base -> rest |> Enum.with_index() |> Enum.map(fn {m, i} -> cut_cost(m, round(base * weight.(i))) end) |> Enum.sum() end
+    longest = rest |> Enum.map(&longest_field/1) |> Enum.max(fn -> 0 end)
+
+    base =
+      if cost.(longest) <= available do
+        longest
+      else
+        # The largest base whose result fits (or 0, if even the notes alone do not).
+        Enum.reduce(1..24, {0, longest}, fn _, {lo, hi} ->
+          mid = div(lo + hi, 2)
+          if cost.(mid) <= available, do: {mid, hi}, else: {lo, mid}
+        end)
+        |> elem(0)
+      end
+
+    pinned ++ (rest |> Enum.with_index() |> Enum.map(fn {m, i} -> cut_message(m, round(base * weight.(i))) end))
+  end
+
+  @note_chars 90
+
+  defp fields(%{role: "assistant", text: text, evals: evals}), do: [text | Enum.map(evals, &(&1["code"] || ""))]
+  defp fields(%{text: text}), do: [text]
+  defp fields(_), do: []
+
+  defp longest_field(m), do: m |> fields() |> Enum.map(&String.length/1) |> Enum.max(fn -> 0 end)
+
+  defp cut_cost(m, cap), do: m |> fields() |> Enum.map(fn f -> len = String.length(f); if len <= cap, do: len, else: cap + @note_chars end) |> Enum.sum()
+
+  defp cut_message(%{role: "assistant", text: text, evals: evals} = m, cap) do
+    %{m | text: cut_text(text, cap), evals: Enum.map(evals, &Map.put(&1, "code", cut_text(&1["code"] || "", cap))), extra: %{}}
+  end
+
+  defp cut_message(%{text: text} = m, cap), do: %{m | text: cut_text(text, cap)}
+  defp cut_message(m, _), do: m
+
+  @doc """
+  Keeps about `cap` characters of `text`: whole lines from the start and from the end (half each), or pieces of
+  the first and last lines if they are longer than that, and a note between them saying how many lines and
+  characters were left out. Text of `cap` characters or fewer is returned as it is.
+  """
+  def cut_text(text, cap) do
+    len = String.length(text)
+
+    if len <= cap do
+      text
+    else
+      lines = String.split(text, "\n")
+      half = div(cap, 2)
+      {head, rest} = take_lines(lines, half, :front)
+      {tail_reversed, _} = take_lines(Enum.reverse(rest), cap - half, :back)
+      tail = Enum.reverse(tail_reversed)
+      kept = String.length(Enum.join(head, "\n")) + String.length(Enum.join(tail, "\n"))
+      left_lines = max(length(lines) - length(head) - length(tail), 0)
+      note = "[... #{left_lines} line(s), #{len - kept} of #{len} characters left out ...]"
+      Enum.join(head ++ [note] ++ tail, "\n")
+    end
+  end
+
+  defp take_lines(lines, limit, side), do: take_lines(lines, limit, side, [])
+
+  defp take_lines([], _, _, acc), do: {Enum.reverse(acc), []}
+
+  defp take_lines([line | rest] = all, limit, side, acc) do
+    len = String.length(line) + 1
+
+    cond do
+      len <= limit -> take_lines(rest, limit - len, side, [line | acc])
+      # A line longer than the limit: its first (or last) `limit` characters; the front piece leaves the rest of the line for the tail.
+      acc == [] and limit > 0 and side == :front -> {[String.slice(line, 0, limit)], [String.slice(line, limit..-1//1) | rest]}
+      acc == [] and limit > 0 -> {[String.slice(line, -limit, limit)], rest}
+      true -> {Enum.reverse(acc), all}
+    end
+  end
 
   @doc """
   The mechanical facts about the events covered, filled in by code from the events.
@@ -234,7 +391,7 @@ defmodule Molt.Compact do
   already starts with an earlier summary; `focus` is optional text from whoever
   asked.
   """
-  def instruction(kept, update?, focus) do
+  def instruction(kept, update?, focus, reduced? \\ false) do
     @prefix <>
       "Write a summary of this conversation so far. It will replace the older part of the conversation in your context, " <>
       "so write it for yourself: everything you will need to carry on must be in it. " <>
@@ -245,6 +402,10 @@ defmodule Molt.Compact do
       "Keep names, paths, ids and commands that matter, and leave out chatter. " <>
       "The last #{kept} message(s) of the conversation stay in your context as they are, after the summary, so do not repeat them; " <>
       "summarise what came before them, and note in the last heading anything they depend on.\n" <>
+      if(reduced?,
+        do: "The conversation you are shown is shortened to fit: long messages, calls and results keep only their first and last lines (a note says how much was left out), and the oldest are cut hardest. Summarise what you can see, and say in the Progress heading where details were left out.\n",
+        else: ""
+      ) <>
       if(update?,
         do: "The conversation already starts with an earlier summary of yours: update it with what has happened since, rather than starting over, and keep the same headings.\n",
         else: ""
@@ -259,7 +420,8 @@ defmodule Molt.Compact do
   the compaction (a bad setting, say), becomes a `compact_skipped` event with `failed` true, which also
   stops the size trigger until a new model call reports a size, so it is not retried on every step.
 
-  Options: `:trigger` (`"request"`, `"size"`, `"too_long"`), `:keep_tokens`.
+  Options: `:trigger` (`"request"`, `"size"`, `"too_long"`), `:keep_tokens`. For `"too_long"`, and when the summary call
+  is refused as too long, the summary is written from a reduced request (see "When the view does not fit").
   The focus comes from the outstanding requests.
   """
   def perform(log, events, opts \\ []) do
@@ -295,23 +457,50 @@ defmodule Molt.Compact do
         update? = Molt.Context.compaction(events) != nil
         ask = %{role: "user", text: instruction(plan.kept, update?, focus)}
 
-        case safe_complete(%{view | messages: view.messages ++ [ask]}) do
+        {reduced?, outcome} =
+          if trigger == "too_long" do
+            reduced_call(log, events, plan, view, update?, focus)
+          else
+            case safe_complete(%{view | messages: view.messages ++ [ask]}) do
+              {:error, reason} = failed -> if too_long?(reason), do: reduced_call(log, events, plan, view, update?, focus), else: {false, failed}
+              other -> {false, other}
+            end
+          end
+
+        case outcome do
           {:ok, %{text: text} = reply} when is_binary(text) ->
-            if String.trim(text) == "" do
-              skipped(log, "the model gave no summary text", true, trigger, ids)
-            else
+            cond do
+              String.trim(text) == "" ->
+                skipped(log, "the model gave no summary text", true, trigger, ids)
+
+              Molt.Model.truncated?(reply.extra) ->
+                skipped(log, "the summary was cut off at the output limit, so it was not used", true, trigger, ids)
+
+              true ->
               covered = Enum.take(events, plan.index + 1)
 
               body = %{"summary" => String.trim(text), "covers" => plan.covers, "facts" => facts(covered), "trigger" => trigger, "requests" => ids}
+              body = if reduced?, do: Map.put(body, "reduced", true), else: body
               extra = %{"usage" => reply.extra["usage"], "context_size_before" => size_before}
               {:ok, event} = Molt.Log.append(Molt.Event.new(log, "loop", "compacted", body, %{"extra" => extra}))
               {:ok, event}
             end
 
           {:error, reason} ->
-            skipped(log, "the summary call failed: " <> inspect(reason, limit: 30, printable_limit: 500), true, trigger, ids)
+            what = if reduced? and too_long?(reason), do: "the summary request was refused as too long even after it was reduced to about #{Molt.Config.get(:compact_summary_budget_tokens)} tokens, so nothing was compacted: ", else: "the summary call failed: "
+            skipped(log, what <> inspect(reason, limit: 30, printable_limit: 500), true, trigger, ids)
         end
     end
+  end
+
+  # The summary request when the whole view cannot be sent: the system prompt, and the covered part of the
+  # conversation (with the earlier summary, if there is one) shortened to the budget. Returns `{true, outcome}`.
+  defp reduced_call(log, events, plan, view, update?, focus) do
+    covered = Molt.Context.messages(Enum.take(events, plan.index + 1))
+    budget = round(Molt.Config.get(:compact_summary_budget_tokens) / plan.tokens_per_char)
+    ask = %{role: "user", text: instruction(plan.kept, update?, focus, true)}
+    _ = log
+    {true, safe_complete(%{view | messages: reduce(covered, budget) ++ [ask]})}
   end
 
   defp safe_complete(view) do
@@ -328,6 +517,6 @@ defmodule Molt.Compact do
 
   defp estimate(log, events) do
     view = Molt.Context.build(log, events)
-    div(String.length(view.system) + Enum.sum(for m <- view.messages, do: chars(m)), 4)
+    round((String.length(view.system) + Enum.sum(for m <- view.messages, do: chars(m))) * tokens_per_char(events))
   end
 end
