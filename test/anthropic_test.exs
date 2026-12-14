@@ -1,6 +1,6 @@
-defmodule Molt.Model.AnthropicTest do
+defmodule Cultivar.Model.AnthropicTest do
   use ExUnit.Case
-  alias Molt.Model.Anthropic
+  alias Cultivar.Model.Anthropic
 
   @view %{
     system: "sys",
@@ -21,7 +21,7 @@ defmodule Molt.Model.AnthropicTest do
 
   test "the request has the model, the system prompt and the single eval tool" do
     wire = Anthropic.to_wire(@view)
-    assert wire["model"] == Molt.Config.get(:model_id)
+    assert wire["model"] == Cultivar.Config.get(:model_id)
     assert [%{"type" => "text", "text" => "sys"}] = wire["system"]
     assert [%{"name" => "eval", "input_schema" => %{"required" => ["code"]}}] = wire["tools"]
     assert is_integer(wire["max_tokens"])
@@ -116,14 +116,14 @@ defmodule Molt.Model.AnthropicTest do
     end
 
     test "the live context supplies a shared part that leaves out the loop section" do
-      {shared, specific} = Molt.Context.system_parts("some-log", [])
-      view = Molt.Context.build("some-log", [])
+      {shared, specific} = Cultivar.Context.system_parts("some-log", [])
+      view = Cultivar.Context.build("some-log", [])
       assert view.system_shared == shared
       assert view.system == shared <> "\n\n" <> specific
       assert specific =~ "# This loop"
       refute shared =~ "# This loop"
-      assert Molt.Context.system("other", []) =~ shared
-      assert elem(Molt.Context.system_parts("other", []), 0) == shared
+      assert Cultivar.Context.system("other", []) =~ shared
+      assert elem(Cultivar.Context.system_parts("other", []), 0) == shared
 
       [shared_block, loop_block] = Anthropic.to_wire(view)["system"]
       assert shared_block["text"] == shared
@@ -303,7 +303,7 @@ defmodule Molt.Model.AnthropicTest do
     end
 
     test "talks to the gateway over a socket file and never sends a key, even if it has one" do
-      path = Path.join(System.tmp_dir!(), "molt-gw-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+      path = Path.join(System.tmp_dir!(), "cultivar-gw-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
       {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ifaddr: {:local, path}])
       test = self()
 

@@ -1,10 +1,10 @@
-defmodule Molt.ClusterTest do
+defmodule Cultivar.ClusterTest do
   @moduledoc """
   Runs three whole systems on this machine as one cluster, the way three
   machines would: each node in its own sandbox with no network, started by
   kernel/run.sh, joined only through kernel/link.exs. The leg between
   "machines" is TCP on this machine's loopback. It checks the kernel's half
-  (the link) and the body's half (`Molt.Cluster`): loops working across
+  (the link) and the body's half (`Cultivar.Cluster`): loops working across
   nodes, and a promotion reaching every node.
 
   Needs Linux with bubblewrap, and is slow, so it is excluded by default:
@@ -23,7 +23,7 @@ defmodule Molt.ClusterTest do
     base =
       Path.join(
         System.tmp_dir!(),
-        "molt-cluster-#{System.pid()}-#{System.unique_integer([:positive])}"
+        "cultivar-cluster-#{System.pid()}-#{System.unique_integer([:positive])}"
       )
 
     ports = free_ports(length(@names))
@@ -54,14 +54,14 @@ defmodule Molt.ClusterTest do
       for {_, node} <- nodes, do: stop(node)
       System.cmd("pkill", ["-9", "-f", base], stderr_to_stdout: true)
 
-      # MOLT_TEST_KEEP=1 leaves the nodes' checkouts, logs and state behind, to look at after a failure.
-      if System.get_env("MOLT_TEST_KEEP"), do: IO.puts("kept: #{base}"), else: File.rm_rf!(base)
+      # CULTIVAR_TEST_KEEP=1 leaves the nodes' checkouts, logs and state behind, to look at after a failure.
+      if System.get_env("CULTIVAR_TEST_KEEP"), do: IO.puts("kept: #{base}"), else: File.rm_rf!(base)
     end)
 
     {:ok, base: base, nodes: nodes}
   end
 
-  test "three sandboxed nodes work as one molt, and reach nothing else", %{nodes: nodes} do
+  test "three sandboxed nodes work as one cultivar, and reach nothing else", %{nodes: nodes} do
     for name <- @names, do: start(name, nodes)
     consoles = for name <- @names, into: %{}, do: {name, connect(nodes[name].root, 400_000)}
     a = consoles["a"]
@@ -69,15 +69,15 @@ defmodule Molt.ClusterTest do
 
     step("each node has its name, and knows its peers by name only", fn ->
       for name <- @names do
-        assert inside(consoles[name], "node()") == ~s|:"molt@#{name}.molt"|
+        assert inside(consoles[name], "node()") == ~s|:"cultivar@#{name}.cultivar"|
 
-        assert inside(consoles[name], ~s|System.get_env("MOLT_NODE_PEERS")|) ==
+        assert inside(consoles[name], ~s|System.get_env("CULTIVAR_NODE_PEERS")|) ==
                  inspect(Enum.join(@names -- [name], ","))
 
         # No addresses: where a peer really is, is known only outside the sandbox.
         assert inside(
                  consoles[name],
-                 ~s|Enum.filter(System.get_env(), fn {k, _} -> String.starts_with?(k, "MOLT_CLUSTER") end)|
+                 ~s|Enum.filter(System.get_env(), fn {k, _} -> String.starts_with?(k, "CULTIVAR_CLUSTER") end)|
                ) == "[]"
       end
     end)
@@ -86,22 +86,22 @@ defmodule Molt.ClusterTest do
       for name <- @names do
         wait_for(
           fn ->
-            inside(consoles[name], "Molt.Cluster.connected()") == inspect(@names -- [name])
+            inside(consoles[name], "Cultivar.Cluster.connected()") == inspect(@names -- [name])
           end,
           150
         )
       end
 
-      assert inside(a, ~s|:erpc.call(:"molt@b.molt", Molt.Config, :get, [:root])|) ==
+      assert inside(a, ~s|:erpc.call(:"cultivar@b.cultivar", Cultivar.Config, :get, [:root])|) ==
                inspect(nodes["b"].root)
 
-      assert inside(a, ~s|:erpc.call(:"molt@c.molt", Molt.Config, :get, [:root])|) ==
+      assert inside(a, ~s|:erpc.call(:"cultivar@c.cultivar", Cultivar.Config, :get, [:root])|) ==
                inspect(nodes["c"].root)
     end)
 
     step("/nodes shows the cluster", fn ->
       lines = command(a, "/nodes", 4)
-      assert Enum.at(lines, 0) =~ ~r/^this node: a \(molt@a\.molt\), commit [0-9a-f]{12}$/
+      assert Enum.at(lines, 0) =~ ~r/^this node: a \(cultivar@a\.cultivar\), commit [0-9a-f]{12}$/
       assert Enum.at(lines, 2) =~ ~r/^  b: connected, commit [0-9a-f]{12}$/
       assert Enum.at(lines, 3) =~ ~r/^  c: connected, commit [0-9a-f]{12}$/
     end)
@@ -111,8 +111,8 @@ defmodule Molt.ClusterTest do
                "{:error, :econnrefused}"
 
       assert inside(a, ~s|:gen_tcp.connect({1, 1, 1, 1}, 443, [], 1500)|) =~ "{:error, "
-      assert inside(a, ~s|Node.connect(:"molt@d.molt")|) == "false"
-      assert inside(a, ~s|Enum.sort(File.ls!("/run/molt"))|) == ~s|["in.sock", "peer-b.sock", "peer-c.sock"]|
+      assert inside(a, ~s|Node.connect(:"cultivar@d.cultivar")|) == "false"
+      assert inside(a, ~s|Enum.sort(File.ls!("/run/cultivar"))|) == ~s|["in.sock", "peer-b.sock", "peer-c.sock"]|
     end)
 
     step("the link takes connections only from the peers' hosts", fn ->
@@ -162,34 +162,34 @@ defmodule Molt.ClusterTest do
     end)
 
     step("a loop on one node gives a job to a loop on another, and gets the answer", fn ->
-      assert inside(a, ~s|Molt.Cluster.ask("b", "job-1", "eval: 6 * 7", 60)|) ==
+      assert inside(a, ~s|Cultivar.Cluster.ask("b", "job-1", "eval: 6 * 7", 60)|) ==
                ~s|{:ok, "done: => 42"}|
 
       # The receiving node wrote down where the message came from; the sender had no say in it.
       # (The sending log is a's conversation: each console connection starts one of its own.)
-      {a_log, _} = Code.eval_string(inside(a, "Process.get(:molt_turn).log"))
-      assert inside(b, ~s|hd(Molt.Log.read("job-1"))["source"]|) == inspect("node:a:" <> a_log)
-      assert inside(b, ~s|Molt.Trust.tainted?(Molt.Log.read("job-1"))|) == "false"
-      assert inside(a, ~s|{"b", "job-1"} in Molt.Cluster.logs()|) == "true"
-      assert inside(a, ~s|Molt.Cluster.tell("c", "note-1", "hello from a")|) == ":ok"
+      {a_log, _} = Code.eval_string(inside(a, "Process.get(:cultivar_turn).log"))
+      assert inside(b, ~s|hd(Cultivar.Log.read("job-1"))["source"]|) == inspect("node:a:" <> a_log)
+      assert inside(b, ~s|Cultivar.Trust.tainted?(Cultivar.Log.read("job-1"))|) == "false"
+      assert inside(a, ~s|{"b", "job-1"} in Cultivar.Cluster.logs()|) == "true"
+      assert inside(a, ~s|Cultivar.Cluster.tell("c", "note-1", "hello from a")|) == ":ok"
 
       wait_for(
         fn ->
           inside(
             consoles["c"],
-            ~s|Molt.Log.read("note-1") \|> Enum.map(& &1["type"]) \|> Enum.take(2)|
+            ~s|Cultivar.Log.read("note-1") \|> Enum.map(& &1["type"]) \|> Enum.take(2)|
           ) == ~s|["message", "assistant"]|
         end,
         50
       )
 
-      assert inside(a, ~s|Molt.Cluster.ask("zed", "job-1", "hello", 5)|) ==
+      assert inside(a, ~s|Cultivar.Cluster.ask("zed", "job-1", "hello", 5)|) ==
                "{:error, :unreachable}"
     end)
 
     step("a promotion on one node reaches the others, each after its own checks", fn ->
-      assert promote(a, "Molt.Hello", ":hi_from_a") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
-      assert inside(a, "Molt.Hello.hi()") == ":hi_from_a"
+      assert promote(a, "Cultivar.Hello", ":hi_from_a") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
+      assert inside(a, "Cultivar.Hello.hi()") == ":hi_from_a"
 
       # The conversation that promoted is told how it went on each peer.
       wait_for(fn -> inside(a, peer_notes()) =~ ~r/"b", .*"c", / end, 800)
@@ -200,27 +200,27 @@ defmodule Molt.ClusterTest do
       for name <- ["b", "c"] do
         wait_for(
           fn ->
-            inside(consoles[name], "Code.ensure_loaded?(Molt.Hello) and Molt.Hello.hi()") ==
+            inside(consoles[name], "Code.ensure_loaded?(Cultivar.Hello) and Cultivar.Hello.hi()") ==
               ":hi_from_a"
           end,
           150
         )
       end
 
-      commit = inside(a, "Molt.Cluster.commit()")
+      commit = inside(a, "Cultivar.Cluster.commit()")
       assert commit =~ ~r/^"[0-9a-f]{40}"$/
 
       for name <- ["b", "c"],
-          do: assert(inside(consoles[name], "Molt.Cluster.commit()") == commit)
+          do: assert(inside(consoles[name], "Cultivar.Cluster.commit()") == commit)
     end)
 
     step("a node that was away catches up when it returns", fn ->
       stop(nodes["c"])
-      wait_for(fn -> inside(a, "Molt.Cluster.connected()") == ~s|["b"]| end, 150)
-      assert promote(a, "Molt.Hello2", ":second") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
+      wait_for(fn -> inside(a, "Cultivar.Cluster.connected()") == ~s|["b"]| end, 150)
+      assert promote(a, "Cultivar.Hello2", ":second") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
 
       wait_for(
-        fn -> inside(b, "Code.ensure_loaded?(Molt.Hello2) and Molt.Hello2.hi()") == ":second" end,
+        fn -> inside(b, "Code.ensure_loaded?(Cultivar.Hello2) and Cultivar.Hello2.hi()") == ":second" end,
         600
       )
 
@@ -230,12 +230,12 @@ defmodule Molt.ClusterTest do
       c = connect(nodes["c"].root, 400_000)
 
       wait_for(
-        fn -> inside(c, "Code.ensure_loaded?(Molt.Hello2) and Molt.Hello2.hi()") == ":second" end,
+        fn -> inside(c, "Code.ensure_loaded?(Cultivar.Hello2) and Cultivar.Hello2.hi()") == ":second" end,
         800
       )
 
-      assert inside(c, "Molt.Cluster.commit()") == inside(a, "Molt.Cluster.commit()")
-      assert inside(c, "Enum.sort(Molt.Cluster.connected())") == ~s|["a", "b"]|
+      assert inside(c, "Cultivar.Cluster.commit()") == inside(a, "Cultivar.Cluster.commit()")
+      assert inside(c, "Enum.sort(Cultivar.Cluster.connected())") == ~s|["a", "b"]|
     end)
 
     step("nodes whose histories have diverged leave each other alone, and say so", fn ->
@@ -243,30 +243,30 @@ defmodule Molt.ClusterTest do
       stop(nodes["c"])
       start("c", nodes, peers: [])
       c = connect(nodes["c"].root, 400_000)
-      assert promote(c, "Molt.OnlyC", ":made_on_c") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
-      assert promote(a, "Molt.OnlyAB", ":made_on_a") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
-      wait_for(fn -> inside(b, "Code.ensure_loaded?(Molt.OnlyAB)") == "true" end, 600)
+      assert promote(c, "Cultivar.OnlyC", ":made_on_c") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
+      assert promote(a, "Cultivar.OnlyAB", ":made_on_a") =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
+      wait_for(fn -> inside(b, "Code.ensure_loaded?(Cultivar.OnlyAB)") == "true" end, 600)
 
       stop(nodes["c"])
       start("c", nodes)
       c = connect(nodes["c"].root, 400_000)
-      wait_for(fn -> inside(c, "Enum.sort(Molt.Cluster.connected())") == ~s|["a", "b"]| end, 300)
+      wait_for(fn -> inside(c, "Enum.sort(Cultivar.Cluster.connected())") == ~s|["a", "b"]| end, 300)
 
       diverged =
-        ~s|Enum.any?(Molt.Log.read("notices"), &(&1["type"] == "event" and &1["body"]["kind"] == "cluster_diverged"))|
+        ~s|Enum.any?(Cultivar.Log.read("notices"), &(&1["type"] == "event" and &1["body"]["kind"] == "cluster_diverged"))|
 
       wait_for(fn -> inside(c, diverged) == "true" end, 600)
       wait_for(fn -> inside(a, diverged) == "true" end, 600)
 
-      assert inside(c, "{Code.ensure_loaded?(Molt.OnlyC), Code.ensure_loaded?(Molt.OnlyAB)}") ==
+      assert inside(c, "{Code.ensure_loaded?(Cultivar.OnlyC), Code.ensure_loaded?(Cultivar.OnlyAB)}") ==
                "{true, false}"
 
-      assert inside(a, "{Code.ensure_loaded?(Molt.OnlyC), Code.ensure_loaded?(Molt.OnlyAB)}") ==
+      assert inside(a, "{Code.ensure_loaded?(Cultivar.OnlyC), Code.ensure_loaded?(Cultivar.OnlyAB)}") ==
                "{false, true}"
 
-      refute inside(c, "Molt.Cluster.commit()") == inside(a, "Molt.Cluster.commit()")
+      refute inside(c, "Cultivar.Cluster.commit()") == inside(a, "Cultivar.Cluster.commit()")
       # They are still connected, and still work together.
-      assert inside(a, ~s|Molt.Cluster.ask("c", "job-2", "eval: 1 + 1", 60)|) ==
+      assert inside(a, ~s|Cultivar.Cluster.ask("c", "job-2", "eval: 1 + 1", 60)|) ==
                ~s|{:ok, "done: => 2"}|
     end)
 
@@ -276,29 +276,29 @@ defmodule Molt.ClusterTest do
       # goes to the `notices` log, which starts no turn, so it could no longer make the scripted model answer it
       # instead of reporting the eval's result; c is stopped all the same, to keep this step about a and b.)
       stop(nodes["c"])
-      wait_for(fn -> inside(a, "Molt.Cluster.connected()") == ~s|["b"]| end, 150)
+      wait_for(fn -> inside(a, "Cultivar.Cluster.connected()") == ~s|["b"]| end, 150)
 
       # A commit that never went through a's promoter: it adds a test that fails.
-      before = inside(b, "Molt.Cluster.commit()")
+      before = inside(b, "Cultivar.Cluster.commit()")
 
       broken =
-        "defmodule Molt.BrokenOnPurposeTest do\n  use ExUnit.Case\n  test \"fails\", do: assert(1 == 2)\nend\n"
+        "defmodule Cultivar.BrokenOnPurposeTest do\n  use ExUnit.Case\n  test \"fails\", do: assert(1 == 2)\nend\n"
 
       offer =
-        ~s|root = Molt.Config.get(:root); File.write!(Path.join(root, "test/broken_on_purpose_test.exs"), #{inspect(broken)}); {:ok, _} = Molt.Sh.git(root, ["add", "-A"]); {:ok, _} = Molt.Sh.git(root, ["commit", "-q", "-m", "fails its tests"]); Molt.Cluster.Sync.push("b")|
+        ~s|root = Cultivar.Config.get(:root); File.write!(Path.join(root, "test/broken_on_purpose_test.exs"), #{inspect(broken)}); {:ok, _} = Cultivar.Sh.git(root, ["add", "-A"]); {:ok, _} = Cultivar.Sh.git(root, ["commit", "-q", "-m", "fails its tests"]); Cultivar.Cluster.Sync.push("b")|
 
       refusal = inside(a, offer)
       assert refusal =~ "{:error, {:tests_failed,"
       assert refusal =~ "BrokenOnPurposeTest"
-      assert inside(b, "Molt.Cluster.commit()") == before
-      refute inside(a, "Molt.Cluster.commit()") == before
+      assert inside(b, "Cultivar.Cluster.commit()") == before
+      refute inside(a, "Cultivar.Cluster.commit()") == before
 
       assert inside(
                b,
-               ~s|File.exists?(Path.join(Molt.Config.get(:root), "test/broken_on_purpose_test.exs"))|
+               ~s|File.exists?(Path.join(Cultivar.Config.get(:root), "test/broken_on_purpose_test.exs"))|
              ) == "false"
 
-      assert inside(b, "Molt.OnlyAB.hi()") == ":made_on_a"
+      assert inside(b, "Cultivar.OnlyAB.hi()") == ":made_on_a"
     end)
   end
 
@@ -307,17 +307,17 @@ defmodule Molt.ClusterTest do
       state =
         Path.join(
           System.tmp_dir!(),
-          "molt-link-#{System.pid()}-#{System.unique_integer([:positive])}"
+          "cultivar-link-#{System.pid()}-#{System.unique_integer([:positive])}"
         )
 
       File.mkdir_p!(state)
 
       base = [
-        {"MOLT_STATE", state},
-        {"MOLT_DATA", state},
-        {"MOLT_CLUSTER_NAME", "a"},
-        {"MOLT_CLUSTER_LISTEN", "127.0.0.1:1"},
-        {"MOLT_CLUSTER_PEERS", ""}
+        {"CULTIVAR_STATE", state},
+        {"CULTIVAR_DATA", state},
+        {"CULTIVAR_CLUSTER_NAME", "a"},
+        {"CULTIVAR_CLUSTER_LISTEN", "127.0.0.1:1"},
+        {"CULTIVAR_CLUSTER_PEERS", ""}
       ]
 
       merged = Enum.reduce(env, Map.new(base), fn {k, v}, acc -> Map.put(acc, k, v) end)
@@ -332,16 +332,16 @@ defmodule Molt.ClusterTest do
       result
     end
 
-    assert {out, 2} = run.([{"MOLT_CLUSTER_LISTEN", "0.0.0.0:9100"}])
+    assert {out, 2} = run.([{"CULTIVAR_CLUSTER_LISTEN", "0.0.0.0:9100"}])
     assert out =~ "not 0.0.0.0"
-    assert {_, 2} = run.([{"MOLT_CLUSTER_LISTEN", "some-host-name:9100"}])
-    assert {_, 2} = run.([{"MOLT_CLUSTER_LISTEN", "127.0.0.1"}])
-    assert {out, 2} = run.([{"MOLT_CLUSTER_PEERS", "b=127.0.0.1"}])
+    assert {_, 2} = run.([{"CULTIVAR_CLUSTER_LISTEN", "some-host-name:9100"}])
+    assert {_, 2} = run.([{"CULTIVAR_CLUSTER_LISTEN", "127.0.0.1"}])
+    assert {out, 2} = run.([{"CULTIVAR_CLUSTER_PEERS", "b=127.0.0.1"}])
     assert out =~ "name=host:port"
-    assert {_, 2} = run.([{"MOLT_CLUSTER_PEERS", "Bad Name=127.0.0.1:9100"}])
-    assert {out, 2} = run.([{"MOLT_CLUSTER_PEERS", "a=127.0.0.1:9100"}])
+    assert {_, 2} = run.([{"CULTIVAR_CLUSTER_PEERS", "Bad Name=127.0.0.1:9100"}])
+    assert {out, 2} = run.([{"CULTIVAR_CLUSTER_PEERS", "a=127.0.0.1:9100"}])
     assert out =~ "names this node itself"
-    assert {_, 2} = run.([{"MOLT_CLUSTER_NAME", "has space"}])
+    assert {_, 2} = run.([{"CULTIVAR_CLUSTER_NAME", "has space"}])
   end
 
   # -- helpers ---------------------------------------------------------------
@@ -371,7 +371,7 @@ defmodule Molt.ClusterTest do
       ~s|"#{tag}" <> String.slice(inspect((#{code}), limit: :infinity, printable_limit: :infinity, width: :infinity), 0, 6000)|
 
     :ok = :gen_tcp.send(console, "eval: " <> wrapped <> "\n")
-    tagged(console, ~s|molt> done: => "#{tag}|, tag, code)
+    tagged(console, ~s|cultivar> done: => "#{tag}|, tag, code)
   end
 
   defp tagged(console, prefix, tag, code) do
@@ -386,13 +386,13 @@ defmodule Molt.ClusterTest do
           String.starts_with?(line, prefix) ->
             # After the arrow is one string literal: the tag, then the inspected value.
             {value, _} =
-              line |> String.replace_prefix("molt> done: => ", "") |> Code.eval_string()
+              line |> String.replace_prefix("cultivar> done: => ", "") |> Code.eval_string()
 
             String.replace_prefix(value, tag, "")
 
           # The eval failed, so there is no tagged value: hand back what it said.
-          String.starts_with?(line, "molt> done: ") and
-              not String.starts_with?(line, ~s|molt> done: => ":r|) ->
+          String.starts_with?(line, "cultivar> done: ") and
+              not String.starts_with?(line, ~s|cultivar> done: => ":r|) ->
             line
 
           String.starts_with?(line, "[error]") ->
@@ -414,8 +414,8 @@ defmodule Molt.ClusterTest do
   defp done(console, code) do
     case :gen_tcp.recv(console, 0, 400_000) do
       {:error, reason} -> flunk("no answer (#{inspect(reason)}) from the node to: #{code}")
-      {:ok, "molt> done: => " <> value} -> String.trim_trailing(value, "\n")
-      {:ok, "molt> done: " <> _ = line} -> String.trim_trailing(line, "\n")
+      {:ok, "cultivar> done: => " <> value} -> String.trim_trailing(value, "\n")
+      {:ok, "cultivar> done: " <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, "[error]" <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, _other} -> done(console, code)
     end
@@ -423,13 +423,13 @@ defmodule Molt.ClusterTest do
 
   # Has the node add a module to itself and promote it. Returns what the eval returned.
   defp promote(console, module, value) do
-    file = module |> String.replace_prefix("Molt.", "") |> Macro.underscore()
+    file = module |> String.replace_prefix("Cultivar.", "") |> Macro.underscore()
 
     source =
       "defmodule #{module} do\n  @moduledoc \"Added by the cluster test.\"\n  def hi, do: #{value}\nend\n"
 
     code =
-      ~s|{:ok, w} = Molt.Promoter.checkout(); File.write!(Path.join(w.path, "lib/molt/#{file}.ex"), #{inspect(source)}); Molt.Promoter.promote(w.path, "add #{module}") \|> case do {:ok, _} -> :promoted; other -> other end|
+      ~s|{:ok, w} = Cultivar.Promoter.checkout(); File.write!(Path.join(w.path, "lib/cultivar/#{file}.ex"), #{inspect(source)}); Cultivar.Promoter.promote(w.path, "add #{module}") \|> case do {:ok, _} -> :promoted; other -> other end|
 
     untagged(console, code)
   end
@@ -437,12 +437,12 @@ defmodule Molt.ClusterTest do
   # The notes a promoting conversation gets about its peers: the latest outcome for each peer. (Evaluated
   # in the conversation that promoted: its log is the one the notes are written to.)
   defp peer_notes do
-    ~s|Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Map.new(&{&1["body"]["peer"], &1["body"]["outcome"]}) \|> Enum.sort()|
+    ~s|Cultivar.Log.read(Process.get(:cultivar_turn).log) \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Map.new(&{&1["body"]["peer"], &1["body"]["outcome"]}) \|> Enum.sort()|
   end
 
   # What those notes said, for a failure message.
   defp peer_texts do
-    ~s|Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Enum.map(& &1["body"]["text"])|
+    ~s|Cultivar.Log.read(Process.get(:cultivar_turn).log) \|> Enum.filter(&(&1["type"] == "peer_promotion")) \|> Enum.map(& &1["body"]["text"])|
   end
 
   # A console command that answers with plain lines rather than a reply from the model.
@@ -468,7 +468,7 @@ defmodule Molt.ClusterTest do
              [:binary, packet: :line, active: false, buffer: 1_000_000],
              1_000
            ),
-         {:ok, "molt console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
+         {:ok, "cultivar console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
       socket
     else
       _ ->
@@ -509,22 +509,22 @@ defmodule Molt.ClusterTest do
     File.rm(Path.join(node.root, "data/console.sock"))
 
     env = [
-      {"MOLT_STATE", node.state},
-      {"MOLT_BACKEND", "fake"},
-      {"MOLT_CLUSTER_NAME", name},
-      {"MOLT_CLUSTER_LISTEN", "127.0.0.1:#{node.port}"},
-      {"MOLT_CLUSTER_PEERS", peers |> Enum.sort() |> Enum.join(",")},
-      {"MOLT_NODE_TICK", "8"},
+      {"CULTIVAR_STATE", node.state},
+      {"CULTIVAR_BACKEND", "fake"},
+      {"CULTIVAR_CLUSTER_NAME", name},
+      {"CULTIVAR_CLUSTER_LISTEN", "127.0.0.1:#{node.port}"},
+      {"CULTIVAR_CLUSTER_PEERS", peers |> Enum.sort() |> Enum.join(",")},
+      {"CULTIVAR_NODE_TICK", "8"},
       # Every question this test asks a node is a turn of its (scripted) model, and the node counts those.
-      {"MOLT_MAX_CALLS_PER_HOUR", "100000"},
-      {"MOLT_HEARTBEAT_MS", "500"},
-      {"MOLT_WATCHDOG_STALE_S", "20"},
-      {"MOLT_WATCHDOG_GRACE_S", "240"},
-      {"MOLT_WATCHDOG_POLL_S", "1"},
+      {"CULTIVAR_MAX_CALLS_PER_HOUR", "100000"},
+      {"CULTIVAR_HEARTBEAT_MS", "500"},
+      {"CULTIVAR_WATCHDOG_STALE_S", "20"},
+      {"CULTIVAR_WATCHDOG_GRACE_S", "240"},
+      {"CULTIVAR_WATCHDOG_POLL_S", "1"},
       {"MIX_ENV", "dev"},
       {"ANTHROPIC_API_KEY", nil},
-      {"MOLT_SANDBOX", nil},
-      {"MOLT_DATA", nil}
+      {"CULTIVAR_SANDBOX", nil},
+      {"CULTIVAR_DATA", nil}
     ]
 
     {_, 0} =

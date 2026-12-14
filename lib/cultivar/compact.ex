@@ -1,4 +1,4 @@
-defmodule Molt.Compact do
+defmodule Cultivar.Compact do
   @moduledoc """
   Context compaction: replacing the old part of a conversation, in the view the
   model sees, with a summary the model wrote. The log is never rewritten.
@@ -14,7 +14,7 @@ defmodule Molt.Compact do
     * `extra.usage` (the usage of the call that wrote the summary) and
       `extra.context_size_before` (reported, or estimated from characters).
 
-  `Molt.Context` starts its view from the latest `compacted` event, so the view
+  `Cultivar.Context` starts its view from the latest `compacted` event, so the view
   is a function of the log alone (the canary builds the same one from disk).
 
   ## Requests
@@ -33,12 +33,12 @@ defmodule Molt.Compact do
 
     * a request (console `/compact [focus]`, or `request/2` from eval);
     * size: before a model call, if the last reported context size is above
-      the threshold of `Molt.Window` (`:compact_at`: tokens or a share of the context window). "Last reported" means the newest `assistant` event after
+      the threshold of `Cultivar.Window` (`:compact_at`: tokens or a share of the context window). "Last reported" means the newest `assistant` event after
       the latest `compacted` or `compact_skipped` event, so a stale size from before a
       compaction never triggers another one, and a failed attempt is not repeated
       until a new call has reported;
     * the model call fails because the prompt is too long: compact, retry once (the summary is then written from a reduced request, see below);
-    * idle (trigger `"idle"`): see `Molt.Loop`. A loop that has gone quiet sets a timer for a little before
+    * idle (trigger `"idle"`): see `Cultivar.Loop`. A loop that has gone quiet sets a timer for a little before
       the prompt cache's lifetime ends, counted from the start of its last model call; if it is still idle
       then and the last size is above `:idle_compact_floor_tokens`, it compacts, so the summary call still
       reads the old prefix from the cache. Only if `:idle_compact` is on (default: only with `:cache_ttl` "1h").
@@ -60,7 +60,7 @@ defmodule Molt.Compact do
   replies (`message_chars/1`), converted at the rate the last model call showed (`tokens_per_char/1`; four
   characters per token if no call has reported a size yet). The cut then moves
   back (keeping more) to a place that is valid: everything before it is a prefix
-  of the view order (see `Molt.Context.ordered/1`), and no reply is separated from
+  of the view order (see `Cultivar.Context.ordered/1`), and no reply is separated from
   the results of its evals. A cut in the middle of a turn is allowed. If no valid
   cut leaves anything new to cover, nothing is done.
   """
@@ -83,7 +83,7 @@ defmodule Molt.Compact do
   it, and it returns at once. `focus` (or nil) is added to the instruction for the summary.
   """
   def request(focus \\ nil) do
-    case Process.get(:molt_turn) do
+    case Process.get(:cultivar_turn) do
       %{log: log} -> request(log, focus)
       _ -> raise ArgumentError, "not inside a turn: call request(log, focus)"
     end
@@ -91,7 +91,7 @@ defmodule Molt.Compact do
 
   def request(log, focus) when is_binary(log) do
     body = if focus in [nil, ""], do: %{}, else: %{"focus" => focus}
-    Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "compact_request", "body" => body})
+    Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "compact_request", "body" => body})
   end
 
   @resolving ["compacted", "compact_skipped"]
@@ -116,7 +116,7 @@ defmodule Molt.Compact do
     |> Enum.reverse()
     |> Enum.take_while(&(&1["type"] not in @resolving))
     |> Enum.find_value(fn
-      %{"type" => "assistant", "extra" => extra} -> Molt.Model.context_size(extra)
+      %{"type" => "assistant", "extra" => extra} -> Cultivar.Model.context_size(extra)
       _ -> nil
     end)
   end
@@ -133,7 +133,7 @@ defmodule Molt.Compact do
     |> Enum.take_while(&(&1["type"] not in @resolving))
     |> Enum.find_value(fn
       %{"type" => "assistant", "extra" => extra} = e ->
-        if size = Molt.Model.context_size(extra), do: %{size: size, started_ms: started_ms(e)}
+        if size = Cultivar.Model.context_size(extra), do: %{size: size, started_ms: started_ms(e)}
 
       _ ->
         nil
@@ -149,11 +149,11 @@ defmodule Molt.Compact do
     end
   end
 
-  @doc "True if the last reported size is above the threshold (`Molt.Window.threshold/1`: the `:compact_at` setting against the model's window)."
+  @doc "True if the last reported size is above the threshold (`Cultivar.Window.threshold/1`: the `:compact_at` setting against the model's window)."
   def size_due?(events) do
     case last_size(events) do
       nil -> false
-      size -> size > Molt.Window.tokens()
+      size -> size > Cultivar.Window.tokens()
     end
   end
 
@@ -169,18 +169,18 @@ defmodule Molt.Compact do
   """
   def plan(events, opts \\ []) do
     ratio = tokens_per_char(events)
-    keep_chars = round((opts[:keep_tokens] || Molt.Config.get(:compact_keep_tokens)) / ratio)
+    keep_chars = round((opts[:keep_tokens] || Cultivar.Config.get(:compact_keep_tokens)) / ratio)
     n = length(events)
-    results = Molt.Context.results(events)
-    start = case Molt.Context.compaction(events), do: ({_, i} -> i; nil -> -1)
-    sizes = Enum.map(events, fn e -> e |> Molt.Context.event_messages(results) |> Enum.map(&chars/1) |> Enum.sum() end)
+    results = Cultivar.Context.results(events)
+    start = case Cultivar.Context.compaction(events), do: ({_, i} -> i; nil -> -1)
+    sizes = Enum.map(events, fn e -> e |> Cultivar.Context.event_messages(results) |> Enum.map(&chars/1) |> Enum.sum() end)
     first_excluded = excluded(Enum.reverse(sizes), n - 1, start, keep_chars, 0, false)
     candidates = valid_cuts(events)
 
     with {:ok, j} <- first_excluded |> wrap(:fits),
          k when is_integer(k) and k > start <- candidates |> Enum.filter(&(&1 <= j and &1 > start)) |> Enum.max(fn -> nil end),
          covered when covered > 0 <- sizes |> Enum.slice((start + 1)..k//1) |> Enum.sum() do
-      kept = events |> Enum.drop(k + 1) |> Enum.flat_map(&Molt.Context.event_messages(&1, results))
+      kept = events |> Enum.drop(k + 1) |> Enum.flat_map(&Cultivar.Context.event_messages(&1, results))
       {:ok, %{covers: Enum.at(events, k)["id"], index: k, kept: length(kept), covered_chars: covered, tokens_per_char: ratio}}
     else
       :fits -> {:nothing, "everything after the previous compaction fits in the part that is kept verbatim"}
@@ -204,7 +204,7 @@ defmodule Molt.Compact do
   # Log indexes k such that "events 0..k are covered" is a clean cut.
   defp valid_cuts(events) do
     n = length(events)
-    order = events |> Molt.Context.ordered() |> Enum.map(&elem(&1, 1))
+    order = events |> Cultivar.Context.ordered() |> Enum.map(&elem(&1, 1))
 
     prefix =
       order
@@ -256,7 +256,7 @@ defmodule Molt.Compact do
   def tokens_per_char(events) do
     with {j, size} when size >= @calibrate_from <- newest_reported(events),
          log when is_binary(log) <- Enum.at(events, j)["log"],
-         view = Molt.Context.build(log, Enum.take(events, j)),
+         view = Cultivar.Context.build(log, Enum.take(events, j)),
          chars when chars > 0 <- String.length(view.system) + Enum.sum(Enum.map(view.messages, &message_chars/1)) do
       {low, high} = @ratio_range
       (size / chars) |> max(low) |> min(high)
@@ -270,7 +270,7 @@ defmodule Molt.Compact do
     |> Enum.with_index()
     |> Enum.reverse()
     |> Enum.find_value(fn
-      {%{"type" => "assistant", "extra" => extra}, i} -> if size = Molt.Model.context_size(extra), do: {i, size}
+      {%{"type" => "assistant", "extra" => extra}, i} -> if size = Cultivar.Model.context_size(extra), do: {i, size}
       _ -> nil
     end)
   end
@@ -452,8 +452,8 @@ defmodule Molt.Compact do
         skipped(log, reason, false, trigger, ids)
 
       {:ok, plan} ->
-        view = Molt.Context.build(log, events)
-        update? = Molt.Context.compaction(events) != nil
+        view = Cultivar.Context.build(log, events)
+        update? = Cultivar.Context.compaction(events) != nil
         ask = %{role: "user", text: instruction(plan.kept, update?, focus)}
 
         {reduced?, outcome} =
@@ -472,7 +472,7 @@ defmodule Molt.Compact do
               String.trim(text) == "" ->
                 skipped(log, "the model gave no summary text", true, trigger, ids)
 
-              Molt.Model.truncated?(reply.extra) ->
+              Cultivar.Model.truncated?(reply.extra) ->
                 skipped(log, "the summary was cut off at the output limit, so it was not used", true, trigger, ids)
 
               true ->
@@ -481,12 +481,12 @@ defmodule Molt.Compact do
               body = %{"summary" => String.trim(text), "covers" => plan.covers, "facts" => facts(covered), "trigger" => trigger, "requests" => ids}
               body = if reduced?, do: Map.put(body, "reduced", true), else: body
               extra = %{"usage" => reply.extra["usage"], "context_size_before" => size_before}
-              {:ok, event} = Molt.Log.append(Molt.Event.new(log, "loop", "compacted", body, %{"extra" => extra}))
+              {:ok, event} = Cultivar.Log.append(Cultivar.Event.new(log, "loop", "compacted", body, %{"extra" => extra}))
               {:ok, event}
             end
 
           {:error, reason} ->
-            what = if reduced? and too_long?(reason), do: "the summary request was refused as too long even after it was reduced to about #{Molt.Config.get(:compact_summary_budget_tokens)} tokens, so nothing was compacted: ", else: "the summary call failed: "
+            what = if reduced? and too_long?(reason), do: "the summary request was refused as too long even after it was reduced to about #{Cultivar.Config.get(:compact_summary_budget_tokens)} tokens, so nothing was compacted: ", else: "the summary call failed: "
             skipped(log, what <> inspect(reason, limit: 30, printable_limit: 500), true, trigger, ids)
         end
     end
@@ -495,27 +495,27 @@ defmodule Molt.Compact do
   # The summary request when the whole view cannot be sent: the system prompt, and the covered part of the
   # conversation (with the earlier summary, if there is one) shortened to the budget. Returns `{true, outcome}`.
   defp reduced_call(log, events, plan, view, update?, focus) do
-    covered = Molt.Context.messages(Enum.take(events, plan.index + 1))
-    budget = round(Molt.Config.get(:compact_summary_budget_tokens) / plan.tokens_per_char)
+    covered = Cultivar.Context.messages(Enum.take(events, plan.index + 1))
+    budget = round(Cultivar.Config.get(:compact_summary_budget_tokens) / plan.tokens_per_char)
     ask = %{role: "user", text: instruction(plan.kept, update?, focus, true)}
     _ = log
     {true, safe_complete(%{view | messages: reduce(covered, budget) ++ [ask]})}
   end
 
   defp safe_complete(view) do
-    Molt.Model.complete(view)
+    Cultivar.Model.complete(view)
   catch
     kind, reason -> {:error, Exception.format(kind, reason)}
   end
 
   defp skipped(log, reason, failed, trigger, ids) do
     body = %{"reason" => reason, "failed" => failed, "trigger" => trigger, "requests" => ids}
-    {:ok, _} = Molt.Log.append(Molt.Event.new(log, "loop", "compact_skipped", body))
+    {:ok, _} = Cultivar.Log.append(Cultivar.Event.new(log, "loop", "compact_skipped", body))
     {:skipped, reason}
   end
 
   defp estimate(log, events) do
-    view = Molt.Context.build(log, events)
+    view = Cultivar.Context.build(log, events)
     round((String.length(view.system) + Enum.sum(for m <- view.messages, do: chars(m))) * tokens_per_char(events))
   end
 end

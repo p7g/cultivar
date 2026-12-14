@@ -1,17 +1,17 @@
-defmodule Molt.GatewayTest do
+defmodule Cultivar.GatewayTest do
   @moduledoc "Runs the real gateway as its own OS process, in front of a stand-in for the model API."
   use ExUnit.Case
-  import Molt.GatewayHarness
+  import Cultivar.GatewayHarness
 
   # Tests the kernel's gateway, which a promotion cannot change, so the promoter leaves them out (`--exclude kernel`).
-  # A plain `mix test` runs them. The one check that ties molt's own request bodies to the gateway's policy lives in
-  # `Molt.GatewayContractTest`, which every promotion runs.
+  # A plain `mix test` runs them. The one check that ties cultivar's own request bodies to the gateway's policy lives in
+  # `Cultivar.GatewayContractTest`, which every promotion runs.
   @moduletag :kernel
 
-  @key Molt.GatewayHarness.key()
+  @key Cultivar.GatewayHarness.key()
 
   setup do
-    Molt.GatewayHarness.state()
+    Cultivar.GatewayHarness.state()
   end
 
   test "adds the key to a model call and passes the reply back", ctx do
@@ -52,7 +52,7 @@ defmodule Molt.GatewayTest do
     end
 
     test "it follows the same rules as a call: no credentials from the node, only allowed models", ctx do
-      start_gateway(ctx, upstream(200, @info), [{"MOLT_GATEWAY_MODELS", "claude-x"}])
+      start_gateway(ctx, upstream(200, @info), [{"CULTIVAR_GATEWAY_MODELS", "claude-x"}])
 
       assert {400, _} = raw(ctx.socket, "GET /v1/models/claude-x HTTP/1.1\r\nhost: gateway\r\nx-api-key: stolen\r\n\r\n")
       assert {403, _} = get(ctx.socket, "/v1/models/claude-y")
@@ -77,7 +77,7 @@ defmodule Molt.GatewayTest do
 
     test "gets its own key, as a bearer token, on the chat completions path", ctx do
       upstream = upstream(200, @reply)
-      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", @openai_key}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream <> "/base"}])
+      start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_OPENAI_KEY", @openai_key}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream <> "/base"}])
 
       assert {200, %{"choices" => [%{"message" => %{"content" => "hi"}}]}} = post(ctx.socket, "/chat/completions", %{"model" => "some-model", "messages" => []})
       assert_receive {:upstream, head, %{"model" => "some-model"}}
@@ -89,7 +89,7 @@ defmodule Molt.GatewayTest do
 
     test "has its usage counted under the same names, with cached tokens told apart", ctx do
       upstream = upstream(200, @reply)
-      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", @openai_key}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_OPENAI_KEY", @openai_key}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream}])
       assert {200, _} = post(ctx.socket, "/chat/completions", %{"model" => "m"})
 
       assert {200, %{"calls_this_hour" => 1, "tokens_today" => 120}} = get(ctx.socket, "/budget")
@@ -107,7 +107,7 @@ defmodule Molt.GatewayTest do
       File.rm!(Path.join(ctx.state, "anthropic_key"))
       File.write!(Path.join(ctx.state, "openai_key"), @openai_key)
       upstream = upstream(200, @reply)
-      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream}])
 
       assert {200, _} = post(ctx.socket, "/chat/completions", %{"model" => "m"})
       assert_receive {:upstream, head, _}
@@ -117,7 +117,7 @@ defmodule Molt.GatewayTest do
 
     test "refuses credentials from the node, and streamed replies", ctx do
       upstream = upstream(200, @reply)
-      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", @openai_key}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_OPENAI_KEY", @openai_key}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream}])
       assert {400, _} = post(ctx.socket, "/chat/completions", %{"model" => "m"}, [{"authorization", "Bearer from-the-node"}])
       assert {400, %{"error" => %{"message" => "the gateway does not forward streamed replies"}}} = post(ctx.socket, "/chat/completions", %{"model" => "m", "stream" => true})
       refute_receive {:upstream, _, _}, 200
@@ -126,19 +126,19 @@ defmodule Molt.GatewayTest do
 
   test "refuses calls past the hourly limit, and the limit survives a restart", ctx do
     upstream = upstream(200, %{"content" => []})
-    gateway = start_gateway(ctx, upstream, [{"MOLT_GATEWAY_CALLS_PER_HOUR", "2"}])
+    gateway = start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_CALLS_PER_HOUR", "2"}])
     assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
     assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
     assert {429, %{"error" => %{"message" => "the hourly model-call limit" <> _}}} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
 
     stop_gateway(gateway)
-    start_gateway(ctx, upstream, [{"MOLT_GATEWAY_CALLS_PER_HOUR", "2"}])
+    start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_CALLS_PER_HOUR", "2"}])
     assert {429, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
     refute_receive {:upstream, _, %{"n" => 3}}
   end
 
   test "refuses calls past the daily token limit", ctx do
-    start_gateway(ctx, upstream(200, %{"content" => [], "usage" => %{"input_tokens" => 600, "output_tokens" => 0}}), [{"MOLT_GATEWAY_TOKENS_PER_DAY", "1000"}])
+    start_gateway(ctx, upstream(200, %{"content" => [], "usage" => %{"input_tokens" => 600, "output_tokens" => 0}}), [{"CULTIVAR_GATEWAY_TOKENS_PER_DAY", "1000"}])
     assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
     assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
     assert {429, %{"error" => %{"message" => "the daily token limit" <> _}}} = post(ctx.socket, "/v1/messages", %{"model" => "m"})
@@ -162,7 +162,7 @@ defmodule Molt.GatewayTest do
   end
 
   test "can be limited to named models", ctx do
-    start_gateway(ctx, upstream(200, %{"content" => []}), [{"MOLT_GATEWAY_MODELS", "small,medium"}])
+    start_gateway(ctx, upstream(200, %{"content" => []}), [{"CULTIVAR_GATEWAY_MODELS", "small,medium"}])
     assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "small"})
     assert {403, %{"error" => %{"message" => message}}} = post(ctx.socket, "/v1/messages", %{"model" => "enormous"})
     assert message =~ "not allowed"
@@ -213,7 +213,7 @@ defmodule Molt.GatewayTest do
 
       for tool <- [@fetch, %{"type" => "web_search_20250305", "name" => "web_search"}, %{"type" => "code_execution_20250825", "name" => "code_execution"}, %{"type" => "bash_20250124", "name" => "bash"}, "web_fetch"] do
         message = refused(ctx, "/v1/messages", %{"model" => "m", "tools" => [@eval, tool]})
-        assert message =~ "MOLT_GATEWAY_TOOLS"
+        assert message =~ "CULTIVAR_GATEWAY_TOOLS"
       end
 
       assert refused(ctx, "/v1/messages", %{"model" => "m", "tools" => %{"0" => @fetch}}) =~ "not a list"
@@ -225,16 +225,16 @@ defmodule Molt.GatewayTest do
 
       assert refused(ctx, "/v1/messages", %{"model" => "m", "mcp_servers" => [%{"type" => "url", "url" => "https://evil.example/mcp", "name" => "x"}]}) =~ "mcp_servers"
       assert refused(ctx, "/v1/messages", %{"model" => "m", "container" => %{"skills" => []}}) =~ "container"
-      assert refused(ctx, "/v1/messages", %{"model" => "m", "something_new" => true}) =~ "MOLT_GATEWAY_FIELDS"
+      assert refused(ctx, "/v1/messages", %{"model" => "m", "something_new" => true}) =~ "CULTIVAR_GATEWAY_FIELDS"
     end
 
     test "beta features are refused unless the owner has named them", ctx do
       pid = start_gateway(ctx, upstream(200, %{"content" => []}))
-      assert refused(ctx, "/v1/messages", %{"model" => "m"}, [{"anthropic-beta", "mcp-client-2025-11-20"}]) =~ "MOLT_GATEWAY_BETAS"
+      assert refused(ctx, "/v1/messages", %{"model" => "m"}, [{"anthropic-beta", "mcp-client-2025-11-20"}]) =~ "CULTIVAR_GATEWAY_BETAS"
       stop_gateway(pid)
       File.rm(ctx.socket)
 
-      start_gateway(ctx, upstream(200, %{"content" => []}), [{"MOLT_GATEWAY_BETAS", "one-beta, two-beta"}])
+      start_gateway(ctx, upstream(200, %{"content" => []}), [{"CULTIVAR_GATEWAY_BETAS", "one-beta, two-beta"}])
       assert {200, _} = post(ctx.socket, "/v1/messages", %{"model" => "m"}, [{"anthropic-beta", "two-beta,one-beta"}])
       assert_receive {:upstream, head, _}
       assert head =~ ~r/anthropic-beta: two-beta,one-beta/i
@@ -261,7 +261,7 @@ defmodule Molt.GatewayTest do
 
     test "the same holds on the chat completions path", ctx do
       upstream = upstream(200, %{"choices" => []})
-      start_gateway(ctx, upstream, [{"MOLT_GATEWAY_OPENAI_KEY", "k"}, {"MOLT_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_OPENAI_KEY", "k"}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream}])
       function = %{"type" => "function", "function" => %{"name" => "eval", "parameters" => %{}}}
       message = fn content -> %{"model" => "m", "messages" => [%{"role" => "user", "content" => content}]} end
 
@@ -276,7 +276,7 @@ defmodule Molt.GatewayTest do
     end
 
     test "the owner can allow a kind of provider-run tool, and only that kind", ctx do
-      start_gateway(ctx, upstream(200, %{"content" => []}), [{"MOLT_GATEWAY_TOOLS", "web_search"}, {"MOLT_GATEWAY_FIELDS", "service_tier"}])
+      start_gateway(ctx, upstream(200, %{"content" => []}), [{"CULTIVAR_GATEWAY_TOOLS", "web_search"}, {"CULTIVAR_GATEWAY_FIELDS", "service_tier"}])
       search = %{"type" => "web_search_20250305", "name" => "web_search", "allowed_domains" => ["hexdocs.pm"]}
       history = [%{"role" => "assistant", "content" => [%{"type" => "server_tool_use", "id" => "s", "name" => "web_search", "input" => %{}}, %{"type" => "web_search_tool_result", "tool_use_id" => "s", "content" => []}]}]
 

@@ -15,20 +15,20 @@
 #        kernel/run.sh starts this together with the gateway.
 #
 # Environment:
-#   MOLT_DATA               data directory            (default: <root>/data)
-#   MOLT_WATCHDOG_STALE_S   heartbeat age that counts as dead   (default 30)
-#   MOLT_WATCHDOG_GRACE_S   time allowed to boot and compile    (default 180)
-#   MOLT_WATCHDOG_POLL_S    how often to look                   (default 2)
+#   CULTIVAR_DATA               data directory            (default: <root>/data)
+#   CULTIVAR_WATCHDOG_STALE_S   heartbeat age that counts as dead   (default 30)
+#   CULTIVAR_WATCHDOG_GRACE_S   time allowed to boot and compile    (default 180)
+#   CULTIVAR_WATCHDOG_POLL_S    how often to look                   (default 2)
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export MOLT_ROOT="$ROOT"
-export MOLT_DATA="${MOLT_DATA:-$ROOT/data}"
-STALE="${MOLT_WATCHDOG_STALE_S:-30}"
-GRACE="${MOLT_WATCHDOG_GRACE_S:-180}"
-POLL="${MOLT_WATCHDOG_POLL_S:-2}"
-HEARTBEAT="$MOLT_DATA/heartbeat"
+export CULTIVAR_ROOT="$ROOT"
+export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
+STALE="${CULTIVAR_WATCHDOG_STALE_S:-30}"
+GRACE="${CULTIVAR_WATCHDOG_GRACE_S:-180}"
+POLL="${CULTIVAR_WATCHDOG_POLL_S:-2}"
+HEARTBEAT="$CULTIVAR_DATA/heartbeat"
 IN="$ROOT/kernel/sandbox.sh"
 NODE=""
 TAGGED=""
@@ -36,9 +36,9 @@ STARTED=0
 FAILS=0
 
 cd "$ROOT" || exit 1
-mkdir -p "$MOLT_DATA"
+mkdir -p "$CULTIVAR_DATA"
 
-say() { echo "[watchdog $(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$MOLT_DATA/watchdog.log"; }
+say() { echo "[watchdog $(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$CULTIVAR_DATA/watchdog.log"; }
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 
@@ -50,9 +50,9 @@ nap() { sleep "$1" & wait $!; }
 
 start() {
   rm -f "$HEARTBEAT"
-  "$IN" "$ROOT/kernel/node.sh" >>"$MOLT_DATA/node.log" 2>&1 &
+  "$IN" "$ROOT/kernel/node.sh" >>"$CULTIVAR_DATA/node.log" 2>&1 &
   NODE=$!
-  echo "$NODE" >"$MOLT_DATA/node.pid"
+  echo "$NODE" >"$CULTIVAR_DATA/node.pid"
   STARTED=$(date +%s)
   say "started node (pid $NODE) at $(git rev-parse --short HEAD)"
 }

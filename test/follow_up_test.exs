@@ -1,15 +1,15 @@
-defmodule Molt.FollowUpTest do
+defmodule Cultivar.FollowUpTest do
   use ExUnit.Case
 
   defp queue(log, text, source \\ "console") do
-    {:ok, event} = Molt.Router.deliver(%{"log" => log, "source" => source, "type" => "queued", "body" => %{"text" => text}})
+    {:ok, event} = Cultivar.Router.deliver(%{"log" => log, "source" => source, "type" => "queued", "body" => %{"text" => text}})
     event
   end
 
   # True while the log's loop has a turn running.
   defp busy?(log) do
-    match?([{pid, _}] when is_pid(pid), Registry.lookup(Molt.Loops, log)) and
-      (fn -> [{pid, _}] = Registry.lookup(Molt.Loops, log); :sys.get_state(pid).task != nil end).()
+    match?([{pid, _}] when is_pid(pid), Registry.lookup(Cultivar.Loops, log)) and
+      (fn -> [{pid, _}] = Registry.lookup(Cultivar.Loops, log); :sys.get_state(pid).task != nil end).()
   end
 
   defp await_busy(log), do: T.await(log, fn _ -> busy?(log) end)
@@ -21,61 +21,61 @@ defmodule Molt.FollowUpTest do
 
     test "a queued event does not make a loop pending, but is work to deliver" do
       events = [ev("queued", "q", %{"text" => "later"})]
-      refute Molt.Loop.pending?(events)
-      assert Molt.Loop.work?(events)
-      assert Molt.Loop.undelivered(events) == events
-      refute Molt.Event.wake?(hd(events))
+      refute Cultivar.Loop.pending?(events)
+      assert Cultivar.Loop.work?(events)
+      assert Cultivar.Loop.undelivered(events) == events
+      refute Cultivar.Event.wake?(hd(events))
     end
 
     test "'seen' is unchanged: a queued event after a reply's view does not make a turn pending" do
       events = [ev("message", "1"), ev("assistant", "2", %{"evals" => [], "seen" => "1"}), ev("queued", "3")]
-      refute Molt.Loop.pending?(events)
+      refute Cultivar.Loop.pending?(events)
       # And a reply may have seen a queued event, like any event.
-      refute Molt.Loop.pending?([ev("message", "1"), ev("queued", "2"), ev("assistant", "3", %{"evals" => [], "seen" => "2"})])
+      refute Cultivar.Loop.pending?([ev("message", "1"), ev("queued", "2"), ev("assistant", "3", %{"evals" => [], "seen" => "2"})])
     end
 
     test "undelivered is derived from the log: delivery by derived id, discard by cancel position" do
       q1 = ev("queued", "q1", %{"text" => "a"})
       q2 = ev("queued", "q2", %{"text" => "b"})
       q3 = ev("queued", "q3", %{"text" => "c"})
-      assert Molt.Loop.undelivered([q1, q2]) == [q1, q2]
+      assert Cultivar.Loop.undelivered([q1, q2]) == [q1, q2]
 
-      d1 = Molt.Loop.delivery(q1)
-      assert d1["id"] == Molt.Loop.delivery_id("q1")
+      d1 = Cultivar.Loop.delivery(q1)
+      assert d1["id"] == Cultivar.Loop.delivery_id("q1")
       assert d1["type"] == "message" and d1["source"] == "console" and d1["body"] == %{"text" => "a"}
       assert d1["extra"] == %{"delivered_from" => "q1"}
-      assert Molt.Loop.undelivered([q1, q2, d1]) == [q2]
+      assert Cultivar.Loop.undelivered([q1, q2, d1]) == [q2]
 
-      assert Molt.Loop.undelivered([q1, q2, ev("cancel", "x"), q3]) == [q3]
-      assert Molt.Loop.undelivered([q1, ev("cancel", "x")]) == []
+      assert Cultivar.Loop.undelivered([q1, q2, ev("cancel", "x"), q3]) == [q3]
+      assert Cultivar.Loop.undelivered([q1, ev("cancel", "x")]) == []
     end
 
     test "a delivered follow-up keeps its source" do
       q = ev("queued", "q", %{"text" => "hi"}, "webhook")
-      assert Molt.Loop.delivery(q)["source"] == "webhook"
+      assert Cultivar.Loop.delivery(q)["source"] == "webhook"
     end
   end
 
   describe "the view" do
     test "never shows a queued event that has not been delivered" do
       log = "view-test"
-      message = Molt.Event.new(log, "console", "message", %{"text" => "hello"})
-      queued = Molt.Event.new(log, "console", "queued", %{"text" => "SECRET-FOLLOW-UP"})
-      reply = Molt.Event.new(log, "model", "assistant", %{"text" => "hi", "evals" => [], "seen" => queued["id"]}, %{})
+      message = Cultivar.Event.new(log, "console", "message", %{"text" => "hello"})
+      queued = Cultivar.Event.new(log, "console", "queued", %{"text" => "SECRET-FOLLOW-UP"})
+      reply = Cultivar.Event.new(log, "model", "assistant", %{"text" => "hi", "evals" => [], "seen" => queued["id"]}, %{})
 
       for events <- [[message, queued], [message, queued, reply], [queued, message]] do
-        view = Molt.Context.build(log, events)
+        view = Cultivar.Context.build(log, events)
         refute inspect(view) =~ "SECRET-FOLLOW-UP"
-        assert view.messages == Molt.Context.messages(Enum.reject(events, &(&1["type"] == "queued")))
-        assert view.system == Molt.Context.build(log, Enum.reject(events, &(&1["type"] == "queued"))).system
+        assert view.messages == Cultivar.Context.messages(Enum.reject(events, &(&1["type"] == "queued")))
+        assert view.system == Cultivar.Context.build(log, Enum.reject(events, &(&1["type"] == "queued"))).system
       end
     end
 
     test "a delivered follow-up is rendered exactly like an ordinary message, from any source" do
       for source <- ["console", "webhook"] do
-        queued = Molt.Event.new("v", source, "queued", %{"text" => "hello"})
-        ordinary = Molt.Event.new("v", source, "message", %{"text" => "hello"})
-        assert Molt.Context.messages([Molt.Loop.delivery(queued)]) == Molt.Context.messages([ordinary])
+        queued = Cultivar.Event.new("v", source, "queued", %{"text" => "hello"})
+        ordinary = Cultivar.Event.new("v", source, "message", %{"text" => "hello"})
+        assert Cultivar.Context.messages([Cultivar.Loop.delivery(queued)]) == Cultivar.Context.messages([ordinary])
       end
     end
 
@@ -85,9 +85,9 @@ defmodule Molt.FollowUpTest do
       T.message(log, "hold: #{key}")
       T.await_held(key)
       queue(log, "SECRET-LIVE")
-      events = Molt.Log.read(log)
+      events = Cultivar.Log.read(log)
       assert "queued" in T.types(events)
-      refute inspect(Molt.Context.build(log, events)) =~ "SECRET-LIVE"
+      refute inspect(Cultivar.Context.build(log, events)) =~ "SECRET-LIVE"
       T.release(key)
       assert T.await(log, &(T.texts(&1) == ["held", "echo: SECRET-LIVE"]))
     end
@@ -97,12 +97,12 @@ defmodule Molt.FollowUpTest do
     test "waits for the turn to end, even a turn of several steps" do
       log = T.log()
       key = T.hold_key()
-      T.message(log, ~s|eval: Molt.Model.Fake.await_release("#{key}")|)
+      T.message(log, ~s|eval: Cultivar.Model.Fake.await_release("#{key}")|)
       T.await_held(key)
       q = queue(log, "after")
       Process.sleep(100)
       assert busy?(log)
-      assert delivered(Molt.Log.read(log)) == []
+      assert delivered(Cultivar.Log.read(log)) == []
       T.release(key)
 
       events = T.await(log, &(T.texts(&1) == ["done: => :ok", "echo: after"] && &1))
@@ -110,7 +110,7 @@ defmodule Molt.FollowUpTest do
       assert T.types(events) -- ["queued"] == ["message", "assistant", "eval_result", "assistant", "message", "assistant"]
       assert [{id, message}] = delivered(events)
       assert id == q["id"]
-      assert message["id"] == Molt.Loop.delivery_id(q["id"])
+      assert message["id"] == Cultivar.Loop.delivery_id(q["id"])
       assert message["body"] == %{"text" => "after"}
       assert message["source"] == "console"
       assert message["extra"] == %{"delivered_from" => q["id"]}
@@ -123,7 +123,7 @@ defmodule Molt.FollowUpTest do
       T.await_held(key)
       for text <- ["one", "two", "three"], do: queue(log, text)
       Process.sleep(100)
-      assert delivered(Molt.Log.read(log)) == []
+      assert delivered(Cultivar.Log.read(log)) == []
       T.release(key)
 
       events = T.await(log, &(T.texts(&1) == ["held", "echo: three"] && &1))
@@ -144,7 +144,7 @@ defmodule Molt.FollowUpTest do
       queue(log, "once")
       T.await(log, &(T.texts(&1) == ["echo: once"]))
       Process.sleep(100)
-      assert T.texts(Molt.Log.read(log)) == ["echo: once"]
+      assert T.texts(Cultivar.Log.read(log)) == ["echo: once"]
     end
 
     test "a cancel discards the follow-ups queued before it" do
@@ -153,47 +153,47 @@ defmodule Molt.FollowUpTest do
       await_busy(log)
       queue(log, "never one")
       queue(log, "never two")
-      Molt.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
+      Cultivar.Router.deliver(%{"log" => log, "source" => "console", "type" => "cancel"})
       T.await(log, &("cancelled" in T.types(&1)))
       Process.sleep(100)
-      events = Molt.Log.read(log)
+      events = Cultivar.Log.read(log)
       assert delivered(events) == []
       assert T.texts(events) == []
-      assert Molt.Loop.undelivered(events) == []
+      assert Cultivar.Loop.undelivered(events) == []
 
       # A follow-up queued after the cancel is still delivered.
       queue(log, "this one")
       assert T.await(log, &(T.texts(&1) == ["echo: this one"]))
-      assert [{_, %{"body" => %{"text" => "this one"}}}] = delivered(Molt.Log.read(log))
+      assert [{_, %{"body" => %{"text" => "this one"}}}] = delivered(Cultivar.Log.read(log))
     end
 
     test "a cancel when no turn is running discards them too" do
       log = T.log()
-      q = Molt.Event.new(log, "console", "queued", %{"text" => "stale"})
-      cancel = Molt.Event.new(log, "console", "cancel")
-      for event <- [q, cancel], do: Molt.Log.append(event)
-      Molt.Router.resume_all()
-      Molt.Router.ensure_loop(log)
+      q = Cultivar.Event.new(log, "console", "queued", %{"text" => "stale"})
+      cancel = Cultivar.Event.new(log, "console", "cancel")
+      for event <- [q, cancel], do: Cultivar.Log.append(event)
+      Cultivar.Router.resume_all()
+      Cultivar.Router.ensure_loop(log)
       Process.sleep(100)
-      assert T.types(Molt.Log.read(log)) == ["queued", "cancel"]
+      assert T.types(Cultivar.Log.read(log)) == ["queued", "cancel"]
     end
 
     test "delivering twice is harmless" do
       log = T.log()
       q = queue(log, "twice")
       events = T.await(log, &(T.texts(&1) == ["echo: twice"] && &1))
-      assert {:duplicate, _} = Molt.Log.append(Molt.Loop.delivery(q))
-      assert length(delivered(Molt.Log.read(log))) == 1
-      assert Molt.Log.read(log) == events
+      assert {:duplicate, _} = Cultivar.Log.append(Cultivar.Loop.delivery(q))
+      assert length(delivered(Cultivar.Log.read(log))) == 1
+      assert Cultivar.Log.read(log) == events
     end
 
     test "after a crash part-way through delivering, the rest is delivered and nothing twice" do
       log = T.log()
-      a = Molt.Event.new(log, "console", "queued", %{"text" => "a"})
-      b = Molt.Event.new(log, "console", "queued", %{"text" => "b"})
-      for event <- [a, b, Molt.Loop.delivery(a)], do: Molt.Log.append(event)
+      a = Cultivar.Event.new(log, "console", "queued", %{"text" => "a"})
+      b = Cultivar.Event.new(log, "console", "queued", %{"text" => "b"})
+      for event <- [a, b, Cultivar.Loop.delivery(a)], do: Cultivar.Log.append(event)
 
-      Molt.Router.ensure_loop(log)
+      Cultivar.Router.ensure_loop(log)
       # "a" was already delivered, so it is answered first; "b" waits for that turn to end.
       events = T.await(log, &(T.texts(&1) == ["echo: a", "echo: b"] && &1))
       assert for({from, _} <- delivered(events), do: from) == [a["id"], b["id"]]
@@ -201,21 +201,21 @@ defmodule Molt.FollowUpTest do
 
     test "an idle loop with undelivered follow-ups delivers them when loops are resumed after a restart" do
       log = T.log()
-      for text <- ["x", "y"], do: Molt.Log.append(Molt.Event.new(log, "console", "queued", %{"text" => text}))
-      assert Registry.lookup(Molt.Loops, log) == []
-      Molt.Router.resume_all()
+      for text <- ["x", "y"], do: Cultivar.Log.append(Cultivar.Event.new(log, "console", "queued", %{"text" => text}))
+      assert Registry.lookup(Cultivar.Loops, log) == []
+      Cultivar.Router.resume_all()
       events = T.await(log, &(T.texts(&1) == ["echo: y"] && &1))
       assert for({_, e} <- delivered(events), do: e["body"]["text"]) == ["x", "y"]
     end
 
     test "a turn cut off by a restart finishes first, then the follow-ups are delivered" do
       log = T.log()
-      first = Molt.Event.new(log, "console", "message", %{"text" => "go"})
-      queued = Molt.Event.new(log, "console", "queued", %{"text" => "later"})
-      reply = Molt.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "e1", "code" => "1 + 1"}], "seen" => first["id"]})
-      for event <- [first, queued, reply], do: Molt.Log.append(event)
+      first = Cultivar.Event.new(log, "console", "message", %{"text" => "go"})
+      queued = Cultivar.Event.new(log, "console", "queued", %{"text" => "later"})
+      reply = Cultivar.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "e1", "code" => "1 + 1"}], "seen" => first["id"]})
+      for event <- [first, queued, reply], do: Cultivar.Log.append(event)
 
-      Molt.Router.resume_all()
+      Cultivar.Router.resume_all()
       # The cut-off eval is marked interrupted, not re-run; the turn ends; then the follow-up comes.
       events = T.await(log, &(length(T.texts(&1)) == 2 && List.last(T.texts(&1)) == "echo: later" && &1))
       assert T.types(events) == ["message", "queued", "assistant", "eval_result", "assistant", "message", "assistant"]
@@ -231,7 +231,7 @@ defmodule Molt.FollowUpTest do
       events = T.await(log, &(Enum.any?(&1, fn e -> e["type"] == "eval_result" end) && &1))
       assert [{_, %{"source" => "webhook"}}] = delivered(events)
       assert [%{"body" => %{"ok" => false, "error" => "refused" <> _}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
-      assert Molt.Trust.tainted?(events)
+      assert Cultivar.Trust.tainted?(events)
       refute File.exists?("/tmp/should-not-exist-#{log}")
     end
   end
@@ -244,17 +244,17 @@ defmodule Molt.FollowUpTest do
       T.await_held(key)
       queue(log, "SECRET-CANARY")
       events = T.await(log, &(Enum.any?(&1, fn e -> e["type"] == "queued" end) && &1))
-      assert Molt.Log.read_from_disk(log) == events
+      assert Cultivar.Log.read_from_disk(log) == events
 
-      asked = Molt.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "e1", "code" => "promote"}], "seen" => List.last(events)["id"]})
+      asked = Cultivar.Event.new(log, "model", "assistant", %{"text" => "", "evals" => [%{"id" => "e1", "code" => "promote"}], "seen" => List.last(events)["id"]})
       on_disk = events ++ [asked]
-      assert {:ok, answer} = Molt.Canary.run(log, on_disk, "e1", "abc")
+      assert {:ok, answer} = Cultivar.Canary.run(log, on_disk, "e1", "abc")
       assert answer["seen"] == asked["id"]
       assert answer["reply"]["text"] =~ "done: => {:ok, \"abc\"}"
 
       without = Enum.reject(on_disk, &(&1["type"] == "queued"))
-      assert Molt.Context.build(log, on_disk).messages == Molt.Context.build(log, without).messages
-      refute inspect(Molt.Context.build(log, on_disk)) =~ "SECRET-CANARY"
+      assert Cultivar.Context.build(log, on_disk).messages == Cultivar.Context.build(log, without).messages
+      refute inspect(Cultivar.Context.build(log, on_disk)) =~ "SECRET-CANARY"
       T.release(key)
     end
   end
@@ -267,22 +267,22 @@ defmodule Molt.FollowUpTest do
       T.message(log, "hold: #{key}")
       T.await_held(key)
 
-      assert :ok = Molt.Console.handle_line("/later  look again later \n", log)
-      assert {:error, "usage:" <> _} = Molt.Console.handle_line("/later\n", log)
-      assert :ok = Molt.Console.handle_line("\n", log)
-      assert :ok = Molt.Console.handle_line("/laterally\n", log)
+      assert :ok = Cultivar.Console.handle_line("/later  look again later \n", log)
+      assert {:error, "usage:" <> _} = Cultivar.Console.handle_line("/later\n", log)
+      assert :ok = Cultivar.Console.handle_line("\n", log)
+      assert :ok = Cultivar.Console.handle_line("/laterally\n", log)
 
-      events = Molt.Log.read(log)
+      events = Cultivar.Log.read(log)
       assert [%{"source" => "console", "body" => %{"text" => "look again later"}}] = Enum.filter(events, &(&1["type"] == "queued"))
       held = "hold: #{key}"
       assert [%{"body" => %{"text" => ^held}}, %{"body" => %{"text" => "/laterally"}}] = Enum.filter(events, &(&1["type"] == "message"))
 
-      assert :ok = Molt.Console.handle_line("/cancel\n", log)
-      assert "cancel" in T.types(Molt.Log.read(log))
+      assert :ok = Cultivar.Console.handle_line("/cancel\n", log)
+      assert "cancel" in T.types(Cultivar.Log.read(log))
     end
 
     test "a queued event is shown as a line" do
-      assert Molt.Console.render(%{"type" => "queued", "source" => "console", "body" => %{"text" => "a\nb"}}) == "[queued] a\n      b"
+      assert Cultivar.Console.render(%{"type" => "queued", "source" => "console", "body" => %{"text" => "a\nb"}}) == "[queued] a\n      b"
     end
 
     test "over TCP, /later is held until the turn ends and then answered" do
@@ -291,18 +291,18 @@ defmodule Molt.FollowUpTest do
       :gen_tcp.close(probe)
 
       T.with_env(:console_port, port, fn ->
-        start_supervised!(Molt.Console)
+        start_supervised!(Cultivar.Console)
         T.quiet_notices()
         {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false])
-        assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
+        assert {:ok, "cultivar console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
         key = T.hold_key()
         :gen_tcp.send(socket, "hold: #{key}\n")
         T.await_held(key)
         :gen_tcp.send(socket, "/later and then this\n")
         assert {:ok, "[queued] and then this\n"} = :gen_tcp.recv(socket, 0, 5_000)
         T.release(key)
-        assert {:ok, "molt> held\n"} = :gen_tcp.recv(socket, 0, 5_000)
-        assert {:ok, "molt> echo: and then this\n"} = :gen_tcp.recv(socket, 0, 5_000)
+        assert {:ok, "cultivar> held\n"} = :gen_tcp.recv(socket, 0, 5_000)
+        assert {:ok, "cultivar> echo: and then this\n"} = :gen_tcp.recv(socket, 0, 5_000)
         :gen_tcp.close(socket)
       end)
     end

@@ -1,9 +1,9 @@
-defmodule Molt.Cluster.Sync do
+defmodule Cultivar.Cluster.Sync do
   @moduledoc """
   Keeps the cluster on one line of commits: a cluster-wide promotion lock, offering a new commit to the peers, and catching up.
 
   After a node's promotion succeeds locally (`offer/3`), the commit is offered to every peer: a `git bundle` made here,
-  carried over distribution as a binary and fetched there, where `Molt.Promoter.adopt/2` checks it (descendant of what
+  carried over distribution as a binary and fetched there, where `Cultivar.Promoter.adopt/2` checks it (descendant of what
   that node runs, kernel untouched, frozen smoke test, unit tests, in fresh VMs), fast-forwards, loads, runs the health
   check and tags `last-good`. A peer that cannot take it stays on its old code and says why; the promoting log gets one
   `peer_promotion` event per peer (it does not start a turn). Nodes never force each other back.
@@ -16,14 +16,14 @@ defmodule Molt.Cluster.Sync do
   has refused for a reason that will not change by itself (`permanent?/1`: tests or smoke test failed, kernel touched,
   failed after loading, diverged) is not offered to that peer again, and the state is derived from the `peer_promotion`
   notes in the logs (`refusal_recorded?/3`), so it survives restarts. A new commit is a new offer. Outcomes that can change
-  by themselves are retried with a growing pause (`Molt.Cluster.backoff_ms/2`). A catch-up note is written only when the
+  by themselves are retried with a growing pause (`Cultivar.Cluster.backoff_ms/2`). A catch-up note is written only when the
   outcome for that peer and commit differs from the last one recorded.
 
-  Everything called on another node is called by name through `Molt.Cluster.call/5`, so a peer on older code, which lacks
+  Everything called on another node is called by name through `Cultivar.Cluster.call/5`, so a peer on older code, which lacks
   the function, is an ordinary outcome (`:older_code`).
   """
 
-  alias Molt.Cluster
+  alias Cultivar.Cluster
 
   # -- the promotion lock --------------------------------------------------------
 
@@ -39,7 +39,7 @@ defmodule Molt.Cluster.Sync do
   """
   def lock(timeout_ms \\ nil, owner \\ self()) do
     if Cluster.cluster?() do
-      timeout_ms = timeout_ms || Molt.Config.get(:cluster_lock_ms)
+      timeout_ms = timeout_ms || Cultivar.Config.get(:cluster_lock_ms)
       me = self()
       ref = make_ref()
       holder = spawn(fn -> hold(me, owner, ref, System.monotonic_time(:millisecond) + timeout_ms) end)
@@ -83,12 +83,12 @@ defmodule Molt.Cluster.Sync do
   end
 
   defp hold(caller, owner, ref, deadline) do
-    id = {:molt_promotion, self()}
+    id = {:cultivar_promotion, self()}
     watch = Process.monitor(owner)
 
     if acquire(id, deadline, watch) do
       send(caller, {ref, :locked})
-      held(watch, System.monotonic_time(:millisecond) + Molt.Config.get(:cluster_adopt_ms) + 120_000)
+      held(watch, System.monotonic_time(:millisecond) + Cultivar.Config.get(:cluster_adopt_ms) + 120_000)
       :global.del_lock(id, lock_nodes())
     else
       send(caller, {ref, :timeout})
@@ -132,9 +132,9 @@ defmodule Molt.Cluster.Sync do
 
   # -- comparing commits --------------------------------------------------------------
 
-  defp root, do: Molt.Config.get(:root)
+  defp root, do: Cultivar.Config.get(:root)
 
-  defp git(args), do: Molt.Sh.git(root(), args)
+  defp git(args), do: Cultivar.Sh.git(root(), args)
   defp has?(commit), do: match?({:ok, _}, git(["cat-file", "-e", commit <> "^{commit}"]))
   defp ancestor?(old, new), do: match?({:ok, _}, git(["merge-base", "--is-ancestor", old, new]))
 
@@ -212,16 +212,16 @@ defmodule Molt.Cluster.Sync do
   defp push_result({:error, reason}), do: {:error, reason}
 
   defp send_bundle(peer, theirs) do
-    file = Path.join(Molt.Config.get(:data_dir), "bundle-#{Molt.Event.new_id()}")
+    file = Path.join(Cultivar.Config.get(:data_dir), "bundle-#{Cultivar.Event.new_id()}")
 
     try do
       with {:ok, tip} <- git(["rev-parse", "HEAD"]),
-           {:ok, _} <- git(["update-ref", "refs/molt/offer", tip]),
-           {:ok, _} <- git(["bundle", "create", "-q", file, "refs/molt/offer", "^" <> theirs]),
+           {:ok, _} <- git(["update-ref", "refs/cultivar/offer", tip]),
+           {:ok, _} <- git(["bundle", "create", "-q", file, "refs/cultivar/offer", "^" <> theirs]),
            {:ok, binary} <- File.read(file) do
         message = %{"commit" => tip, "bundle" => binary}
 
-        case Cluster.call(Cluster.node_for(peer), __MODULE__, :receive_commit, [message], Molt.Config.get(:cluster_adopt_ms)) do
+        case Cluster.call(Cluster.node_for(peer), __MODULE__, :receive_commit, [message], Cultivar.Config.get(:cluster_adopt_ms)) do
           {:ok, result} -> result
           {:error, reason} -> {:error, reason}
         end
@@ -234,18 +234,18 @@ defmodule Molt.Cluster.Sync do
   end
 
   @doc """
-  Called by name on the receiving node: takes the commit in the bundle through `Molt.Promoter.adopt/2`, which checks it
+  Called by name on the receiving node: takes the commit in the bundle through `Cultivar.Promoter.adopt/2`, which checks it
   on this machine as a promotion is checked, and loads it. Returns `{:ok, :took}`, `{:ok, :already}` or `{:error, reason}`.
   """
   def receive_commit(%{"commit" => commit, "bundle" => binary}) when is_binary(commit) and is_binary(binary) do
     from = node(Process.group_leader())
 
     if from == node() or from in Node.list() do
-      file = Path.join(Molt.Config.get(:data_dir), "incoming-#{Molt.Event.new_id()}.bundle")
+      file = Path.join(Cultivar.Config.get(:data_dir), "incoming-#{Cultivar.Event.new_id()}.bundle")
       File.write!(file, binary)
 
       try do
-        Molt.Promoter.adopt(commit, file)
+        Cultivar.Promoter.adopt(commit, file)
       after
         File.rm(file)
       end
@@ -262,7 +262,7 @@ defmodule Molt.Cluster.Sync do
   promotion does not wait for it.
   """
   def offer(tip, log, holder) do
-    started = Task.Supervisor.start_child(Molt.Tasks, fn ->
+    started = Task.Supervisor.start_child(Cultivar.Tasks, fn ->
       try do
         peers = Cluster.peers()
         connected = Cluster.connected()
@@ -272,7 +272,7 @@ defmodule Molt.Cluster.Sync do
           fn peer ->
             if peer in connected, do: {peer, push_noting(peer)}, else: {peer, {{:error, :not_connected}, nil}}
           end,
-          timeout: Molt.Config.get(:cluster_adopt_ms) + 30_000,
+          timeout: Cultivar.Config.get(:cluster_adopt_ms) + 30_000,
           on_timeout: :kill_task,
           ordered: true
         )
@@ -302,7 +302,7 @@ defmodule Molt.Cluster.Sync do
   Returns `:same`, `:they_ahead`, `{:error, reason}` (the comparison could not be made), `:lock_timeout`, `:diverged`,
   `{:offered, commit, result}` (the peer was asked; `result` is as for `push/1`), or `:refused_before` / `:backing_off`
   when the offer was left out (see the module doc). `opts[:backoff]` is `{commit, not_before_ms}` (monotonic time): the
-  pause `Molt.Cluster` keeps after a failure that can change by itself.
+  pause `Cultivar.Cluster` keeps after a failure that can change by itself.
 
   A tick costs: between equal nodes one `git rev-parse` and one call to the peer (which runs `rev-parse`); between diverged
   nodes that plus two `merge-base` runs there and the (deduplicated) note; against a peer that refused this commit, that
@@ -336,7 +336,7 @@ defmodule Molt.Cluster.Sync do
             {:i_am_ahead, theirs} ->
               commit = Cluster.commit()
               result = send_bundle(peer, theirs)
-              note_if_new(Molt.Notices.log(), peer, commit, theirs, result, "catch-up")
+              note_if_new(Cultivar.Notices.log(), peer, commit, theirs, result, "catch-up")
               {:offered, commit, result}
 
             other ->
@@ -393,8 +393,8 @@ defmodule Molt.Cluster.Sync do
 
   defp last_note(peer, commit) do
     notes =
-      for log <- Molt.Log.logs(),
-          %{"type" => "peer_promotion", "body" => %{"peer" => ^peer, "commit" => ^commit} = body, "ts" => ts} <- Molt.Log.read(log) do
+      for log <- Cultivar.Log.logs(),
+          %{"type" => "peer_promotion", "body" => %{"peer" => ^peer, "commit" => ^commit} = body, "ts" => ts} <- Cultivar.Log.read(log) do
         {ts, body}
       end
 
@@ -438,7 +438,7 @@ defmodule Molt.Cluster.Sync do
   defp outcome_of({:error, _}), do: "refused"
 
   defp retry_hint(peer, reason) do
-    if permanent_result?({:error, reason}), do: "\n(Not offered again by itself; Molt.Cluster.Sync.push(#{inspect(peer)}) offers it again.)", else: ""
+    if permanent_result?({:error, reason}), do: "\n(Not offered again by itself; Cultivar.Cluster.Sync.push(#{inspect(peer)}) offers it again.)", else: ""
   end
 
   # `reason` is the tag of a refusal, `peer_commit` the commit the peer ran: what `refusal_recorded?/3` derives its state from.
@@ -453,11 +453,11 @@ defmodule Molt.Cluster.Sync do
       %{"peer" => peer, "commit" => commit, "outcome" => outcome, "kind" => kind, "text" => text, "reason" => reason_of(result), "peer_commit" => theirs}
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
-    Molt.Log.append(Molt.Event.new(log, "promoter", "peer_promotion", body))
+    Cultivar.Log.append(Cultivar.Event.new(log, "promoter", "peer_promotion", body))
   end
 
   @doc """
-  Writes down that this node and a peer have commits the other lacks: an `event` in the `notices` log (see `Molt.Notices`:
+  Writes down that this node and a peer have commits the other lacks: an `event` in the `notices` log (see `Cultivar.Notices`:
   it starts no turn), source `promoter`. Its id comes from the two commits, in sorted order, so that both nodes
   write the same id and each writes it once.
   """
@@ -466,6 +466,6 @@ defmodule Molt.Cluster.Sync do
     [a, b] = Enum.sort([mine, theirs])
     text = "The nodes #{Cluster.self_name()} (commit #{mine}) and #{peer} (commit #{theirs}) have diverged: each has commits the other lacks. Neither changed anything; the owner has to reconcile them."
     commits = %{Cluster.self_name() => mine, peer => theirs}
-    Molt.Notices.add("cluster_diverged", text, %{"commits" => commits}, id: "diverged-#{String.slice(a, 0, 12)}-#{String.slice(b, 0, 12)}")
+    Cultivar.Notices.add("cluster_diverged", text, %{"commits" => commits}, id: "diverged-#{String.slice(a, 0, 12)}-#{String.slice(b, 0, 12)}")
   end
 end

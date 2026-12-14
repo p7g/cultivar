@@ -1,4 +1,4 @@
-defmodule Molt.Model.OpenAI do
+defmodule Cultivar.Model.OpenAI do
   @moduledoc """
   The Chat Completions backend, for APIs that follow OpenAI's format (the first
   target is DeepSeek, model id `deepseek-flash`). Select it with backend `"openai"`.
@@ -10,12 +10,12 @@ defmodule Molt.Model.OpenAI do
   reasoning_content in the thinking mode must be passed back to the API") unless
   the `reasoning_content` of every earlier assistant message is sent back unchanged.
 
-  Settings (see `Molt.Config`): `:model_id`, and one of two ways to reach the API.
+  Settings (see `Cultivar.Config`): `:model_id`, and one of two ways to reach the API.
 
     * `:api_socket` — the gateway's socket file. The request goes to
       `/chat/completions` on it with no credentials; the gateway adds them.
-    * `:api_base` and `:openai_api_key` (environment: `MOLT_API_BASE`,
-      `MOLT_API_KEY`) — a direct connection. The request goes to
+    * `:api_base` and `:openai_api_key` (environment: `CULTIVAR_API_BASE`,
+      `CULTIVAR_API_KEY`) — a direct connection. The request goes to
       `<api_base>/chat/completions` with `Authorization: Bearer <key>`.
 
   `max_tokens` is sent only if the `:max_output_tokens` setting is given (or the `:max_tokens` option of `complete/2`),
@@ -30,14 +30,14 @@ defmodule Molt.Model.OpenAI do
   without changing the node's settings, call `complete(view, model_id: "deepseek-flash")`
   directly; the gateway counts every call, tests included.
   """
-  @behaviour Molt.Model
+  @behaviour Cultivar.Model
 
   @eval_tool %{
     "type" => "function",
     "function" => %{
       "name" => "eval",
       "description" =>
-        "Evaluate Elixir code inside the running molt node and return its output and value. " <>
+        "Evaluate Elixir code inside the running cultivar node and return its output and value. " <>
           "Each call starts with no variables.",
       "parameters" => %{
         "type" => "object",
@@ -65,12 +65,12 @@ defmodule Molt.Model.OpenAI do
   @doc "Translates a view into a Chat Completions request body."
   def to_wire(%{system: system, messages: messages}, opts \\ []) do
     body = %{
-      "model" => opts[:model_id] || Molt.Config.get(:model_id),
+      "model" => opts[:model_id] || Cultivar.Config.get(:model_id),
       "messages" => [%{"role" => "system", "content" => non_empty(system)} | messages |> Enum.map(&wire_message/1) |> arrange()],
       "tools" => [@eval_tool]
     }
 
-    case opts[:max_tokens] || Molt.Config.get(:max_output_tokens) do
+    case opts[:max_tokens] || Cultivar.Config.get(:max_output_tokens) do
       nil -> body
       limit -> Map.put(body, "max_tokens", limit)
     end
@@ -89,7 +89,7 @@ defmodule Molt.Model.OpenAI do
     {:assistant, raw, for(%{"id" => id} <- List.wrap(raw["tool_calls"]), do: id)}
   end
 
-  # A reply from anywhere else (another backend, a script) is rebuilt from what molt kept.
+  # A reply from anywhere else (another backend, a script) is rebuilt from what cultivar kept.
   defp wire_message(%{role: "assistant", text: text, evals: evals}) do
     calls =
       for eval <- evals do
@@ -134,7 +134,7 @@ defmodule Molt.Model.OpenAI do
     text = if is_binary(message["content"]), do: message["content"], else: ""
     evals = for call <- List.wrap(message["tool_calls"]), do: eval(call)
     extra = %{"message" => message, "finish_reason" => choice["finish_reason"], "usage" => response["usage"]}
-    # The backend-neutral flag (see `Molt.Model.truncated?/1`); left out of ordinary replies.
+    # The backend-neutral flag (see `Cultivar.Model.truncated?/1`); left out of ordinary replies.
     extra = if choice["finish_reason"] == "length", do: Map.put(extra, "truncated", true), else: extra
     {:ok, %{text: text, evals: evals, extra: extra}}
   end
@@ -156,7 +156,7 @@ defmodule Molt.Model.OpenAI do
   end
 
   defp eval(%{"id" => id} = call), do: failing(id, "there is no tool like this; the only tool is eval. Call was: " <> excerpt(inspect(call)))
-  defp eval(call), do: failing("call-" <> Molt.Event.new_id(), "a tool call without an id could not be understood: " <> excerpt(inspect(call)))
+  defp eval(call), do: failing("call-" <> Cultivar.Event.new_id(), "a tool call without an id could not be understood: " <> excerpt(inspect(call)))
 
   # Every tool call must be answered, so one that cannot run becomes an eval that fails with the reason.
   defp failing(id, reason), do: %{"id" => id, "code" => "raise " <> inspect("tool call refused: " <> reason)}
@@ -165,7 +165,7 @@ defmodule Molt.Model.OpenAI do
   defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
 
   # A 429 (rate limited) and the transient 5xx answers are tried again, up to four
-  # attempts, with pauses of 2s, 8s and 18s (`Molt.Model.retry_pause/1`; tests shorten them with the
+  # attempts, with pauses of 2s, 8s and 18s (`Cultivar.Model.retry_pause/1`; tests shorten them with the
   # `:retry_base_ms` setting). Every other status is returned at once.
   defp post(path, body, attempt \\ 1) do
     case request(path, JSON.encode!(body)) do
@@ -176,7 +176,7 @@ defmodule Molt.Model.OpenAI do
         end
 
       {:ok, {{_, status, _}, _headers, _response}} when status in [429, 500, 502, 503] and attempt < 4 ->
-        Process.sleep(Molt.Model.retry_pause(attempt))
+        Process.sleep(Cultivar.Model.retry_pause(attempt))
         post(path, body, attempt + 1)
 
       {:ok, {{_, status, _}, _headers, response}} ->
@@ -187,13 +187,13 @@ defmodule Molt.Model.OpenAI do
     end
   end
 
-  @profile :molt_gateway
+  @profile :cultivar_gateway
 
   defp request(path, json) do
-    case Molt.Config.get(:api_socket) do
+    case Cultivar.Config.get(:api_socket) do
       nil ->
-        url = String.to_charlist(Molt.Config.get(:api_base) <> path)
-        key = Molt.Config.get(:openai_api_key)
+        url = String.to_charlist(Cultivar.Config.get(:api_base) <> path)
+        key = Cultivar.Config.get(:openai_api_key)
         headers = if(key, do: [{~c"authorization", String.to_charlist("Bearer " <> key)}], else: [])
         :httpc.request(:post, {url, headers, ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000] ++ tls(url), body_format: :binary)
 

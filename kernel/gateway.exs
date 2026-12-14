@@ -12,19 +12,19 @@
 #   (OpenAI itself, DeepSeek and others).
 #
 # Environment (read by the gateway only; none of it is passed to the node):
-#   MOLT_STATE                     state directory, outside the checkout   (default ~/.molt)
-#   ANTHROPIC_API_KEY              Anthropic key, or put it in $MOLT_STATE/anthropic_key
-#   MOLT_GATEWAY_OPENAI_KEY        key for the OpenAI-style provider, or put it in $MOLT_STATE/openai_key
-#   MOLT_GATEWAY_LISTEN            unix:<path> or tcp:<port> on localhost  (default unix:$MOLT_STATE/run/gateway.sock)
-#   MOLT_GATEWAY_UPSTREAM          where Messages calls are sent           (default https://api.anthropic.com)
-#   MOLT_GATEWAY_OPENAI_UPSTREAM   base URL for Chat Completions calls     (default https://api.openai.com/v1;
+#   CULTIVAR_STATE                     state directory, outside the checkout   (default ~/.cultivar)
+#   ANTHROPIC_API_KEY              Anthropic key, or put it in $CULTIVAR_STATE/anthropic_key
+#   CULTIVAR_GATEWAY_OPENAI_KEY        key for the OpenAI-style provider, or put it in $CULTIVAR_STATE/openai_key
+#   CULTIVAR_GATEWAY_LISTEN            unix:<path> or tcp:<port> on localhost  (default unix:$CULTIVAR_STATE/run/gateway.sock)
+#   CULTIVAR_GATEWAY_UPSTREAM          where Messages calls are sent           (default https://api.anthropic.com)
+#   CULTIVAR_GATEWAY_OPENAI_UPSTREAM   base URL for Chat Completions calls     (default https://api.openai.com/v1;
 #                                  for DeepSeek, https://api.deepseek.com)
-#   MOLT_GATEWAY_CALLS_PER_HOUR    model calls allowed per clock hour      (default 200)
-#   MOLT_GATEWAY_TOKENS_PER_DAY    input+output tokens allowed per UTC day (default: no limit)
-#   MOLT_GATEWAY_MODELS            comma-separated model ids allowed       (default: any)
-#   MOLT_GATEWAY_TOOLS             provider-run tool kinds allowed, e.g. web_search,web_fetch (default: none)
-#   MOLT_GATEWAY_BETAS             anthropic-beta values the node may ask for          (default: none)
-#   MOLT_GATEWAY_FIELDS            extra top-level request fields allowed              (default: none)
+#   CULTIVAR_GATEWAY_CALLS_PER_HOUR    model calls allowed per clock hour      (default 200)
+#   CULTIVAR_GATEWAY_TOKENS_PER_DAY    input+output tokens allowed per UTC day (default: no limit)
+#   CULTIVAR_GATEWAY_MODELS            comma-separated model ids allowed       (default: any)
+#   CULTIVAR_GATEWAY_TOOLS             provider-run tool kinds allowed, e.g. web_search,web_fetch (default: none)
+#   CULTIVAR_GATEWAY_BETAS             anthropic-beta values the node may ask for          (default: none)
+#   CULTIVAR_GATEWAY_FIELDS            extra top-level request fields allowed              (default: none)
 #   HTTPS_PROXY, SSL_CERT_FILE     honoured for the upstream connection
 #
 # Endpoints:
@@ -40,20 +40,20 @@
 # any of that, so the gateway forwards only requests made of parts it knows
 # (see Gateway.Policy) and refuses the rest unless the owner has allowed them.
 #
-# State, in $MOLT_STATE: budget.json (counters, so limits survive a restart)
+# State, in $CULTIVAR_STATE: budget.json (counters, so limits survive a restart)
 # and usage.jsonl (one line per call).
 
 
 defmodule Gateway.Config do
-  def state, do: Path.expand(System.get_env("MOLT_STATE") || "~/.molt")
-  def upstream(:anthropic), do: System.get_env("MOLT_GATEWAY_UPSTREAM") || "https://api.anthropic.com"
-  def upstream(:openai), do: System.get_env("MOLT_GATEWAY_OPENAI_UPSTREAM") || "https://api.openai.com/v1"
-  def calls_per_hour, do: int("MOLT_GATEWAY_CALLS_PER_HOUR") || 200
-  def tokens_per_day, do: int("MOLT_GATEWAY_TOKENS_PER_DAY")
-  def listen, do: System.get_env("MOLT_GATEWAY_LISTEN") || "unix:" <> Path.join(state(), "run/gateway.sock")
+  def state, do: Path.expand(System.get_env("CULTIVAR_STATE") || "~/.cultivar")
+  def upstream(:anthropic), do: System.get_env("CULTIVAR_GATEWAY_UPSTREAM") || "https://api.anthropic.com"
+  def upstream(:openai), do: System.get_env("CULTIVAR_GATEWAY_OPENAI_UPSTREAM") || "https://api.openai.com/v1"
+  def calls_per_hour, do: int("CULTIVAR_GATEWAY_CALLS_PER_HOUR") || 200
+  def tokens_per_day, do: int("CULTIVAR_GATEWAY_TOKENS_PER_DAY")
+  def listen, do: System.get_env("CULTIVAR_GATEWAY_LISTEN") || "unix:" <> Path.join(state(), "run/gateway.sock")
 
   def models do
-    case System.get_env("MOLT_GATEWAY_MODELS") do
+    case System.get_env("CULTIVAR_GATEWAY_MODELS") do
       empty when empty in [nil, ""] -> nil
       list -> String.split(list, ",", trim: true)
     end
@@ -67,12 +67,12 @@ defmodule Gateway.Config do
     keys =
       %{
         anthropic: present(System.get_env("ANTHROPIC_API_KEY")) || present(read(Path.join(state(), "anthropic_key"))),
-        openai: present(System.get_env("MOLT_GATEWAY_OPENAI_KEY")) || present(read(Path.join(state(), "openai_key")))
+        openai: present(System.get_env("CULTIVAR_GATEWAY_OPENAI_KEY")) || present(read(Path.join(state(), "openai_key")))
       }
       |> Map.reject(fn {_provider, key} -> key == nil end)
 
     if keys == %{} do
-      IO.puts(:stderr, "gateway: no API key. Put one in #{Path.join(state(), "anthropic_key")} or #{Path.join(state(), "openai_key")}, or set ANTHROPIC_API_KEY or MOLT_GATEWAY_OPENAI_KEY.")
+      IO.puts(:stderr, "gateway: no API key. Put one in #{Path.join(state(), "anthropic_key")} or #{Path.join(state(), "openai_key")}, or set ANTHROPIC_API_KEY or CULTIVAR_GATEWAY_OPENAI_KEY.")
       System.halt(1)
     end
 
@@ -154,8 +154,8 @@ defmodule Gateway.Policy do
   So a request is forwarded only if every part of it is of a kind listed here.
   Everything else is refused, including kinds that do not exist yet.
 
-  The owner can widen the lists with MOLT_GATEWAY_TOOLS, MOLT_GATEWAY_BETAS and
-  MOLT_GATEWAY_FIELDS. The node cannot: it can change neither this file nor the
+  The owner can widen the lists with CULTIVAR_GATEWAY_TOOLS, CULTIVAR_GATEWAY_BETAS and
+  CULTIVAR_GATEWAY_FIELDS. The node cannot: it can change neither this file nor the
   gateway's environment.
   """
 
@@ -182,9 +182,9 @@ defmodule Gateway.Policy do
   end
 
   defp fields(provider, request) do
-    case Map.keys(request) -- (@fields[provider] ++ Gateway.Config.list("MOLT_GATEWAY_FIELDS")) do
+    case Map.keys(request) -- (@fields[provider] ++ Gateway.Config.list("CULTIVAR_GATEWAY_FIELDS")) do
       [] -> :ok
-      extra -> refuse("the request field #{Enum.join(Enum.sort(extra), ", ")}", "MOLT_GATEWAY_FIELDS")
+      extra -> refuse("the request field #{Enum.join(Enum.sort(extra), ", ")}", "CULTIVAR_GATEWAY_FIELDS")
     end
   end
 
@@ -193,7 +193,7 @@ defmodule Gateway.Policy do
   defp tools(provider, tools) when is_list(tools) do
     case Enum.find(tools, &(not own_tool?(provider, &1) and not allowed_tool?(&1))) do
       nil -> :ok
-      tool -> refuse("the tool #{describe(tool)}, which the provider would run itself", "MOLT_GATEWAY_TOOLS")
+      tool -> refuse("the tool #{describe(tool)}, which the provider would run itself", "CULTIVAR_GATEWAY_TOOLS")
     end
   end
 
@@ -204,7 +204,7 @@ defmodule Gateway.Policy do
   defp own_tool?(:openai, %{"type" => "function"}), do: true
   defp own_tool?(_provider, _tool), do: false
 
-  defp allowed_tool?(%{"type" => type}) when is_binary(type), do: kind(type) in Gateway.Config.list("MOLT_GATEWAY_TOOLS")
+  defp allowed_tool?(%{"type" => type}) when is_binary(type), do: kind(type) in Gateway.Config.list("CULTIVAR_GATEWAY_TOOLS")
   defp allowed_tool?(_tool), do: false
 
   # web_search_20250305 and web_search are the same kind of tool.
@@ -216,9 +216,9 @@ defmodule Gateway.Policy do
   defp betas(:anthropic, headers) do
     asked = (headers["anthropic-beta"] || "") |> to_string() |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
 
-    case asked -- Gateway.Config.list("MOLT_GATEWAY_BETAS") do
+    case asked -- Gateway.Config.list("CULTIVAR_GATEWAY_BETAS") do
       [] -> :ok
-      extra -> refuse("the beta #{Enum.join(extra, ", ")}", "MOLT_GATEWAY_BETAS")
+      extra -> refuse("the beta #{Enum.join(extra, ", ")}", "CULTIVAR_GATEWAY_BETAS")
     end
   end
 
@@ -254,7 +254,7 @@ defmodule Gateway.Policy do
 
   # With provider-run tools allowed, their calls and results come back in the history.
   defp block?(type) do
-    type in @blocks or (Gateway.Config.list("MOLT_GATEWAY_TOOLS") != [] and (type == "server_tool_use" or String.ends_with?(type, "_tool_result")))
+    type in @blocks or (Gateway.Config.list("CULTIVAR_GATEWAY_TOOLS") != [] and (type == "server_tool_use" or String.ends_with?(type, "_tool_result")))
   end
 
   defp part(%{"type" => "text"}), do: nil

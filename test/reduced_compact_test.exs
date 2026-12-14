@@ -1,11 +1,11 @@
-defmodule Molt.ReducedCompactTest do
+defmodule Cultivar.ReducedCompactTest do
   # Issue 12: the summary request must fit even when the view does not; and "kept verbatim" is counted in
   # what is sent, calibrated against the size the last call reported.
   use ExUnit.Case
 
-  alias Molt.Compact
+  alias Cultivar.Compact
 
-  defp ev(type, body, extra, id \\ nil), do: %{"id" => id || Molt.Event.new_id(), "log" => "l", "type" => type, "source" => "console", "body" => body, "extra" => extra}
+  defp ev(type, body, extra, id \\ nil), do: %{"id" => id || Cultivar.Event.new_id(), "log" => "l", "type" => type, "source" => "console", "body" => body, "extra" => extra}
   defp msg(text, id \\ nil), do: ev("message", %{"text" => text}, %{}, id)
   defp reply(text, extra \\ %{}), do: ev("assistant", %{"text" => text, "evals" => [], "seen" => nil}, extra)
   defp big(n), do: String.duplicate("x", n)
@@ -76,7 +76,7 @@ defmodule Molt.ReducedCompactTest do
       assert {:ok, %{kept: 2}} = Compact.plan(events, keep_tokens: 2_000)
 
       # The first reply reports a size that makes a token worth half a character (two characters per token).
-      sys = String.length(Molt.Context.build("l", Enum.take(events, 1)).system)
+      sys = String.length(Cultivar.Context.build("l", Enum.take(events, 1)).system)
       size = round(0.5 * (sys + 4_000))
       calibrated = List.replace_at(events, 1, reply(big(4_000), %{"usage" => %{"input_tokens" => size}}))
       assert_in_delta Compact.tokens_per_char(calibrated), 0.5, 0.001
@@ -136,7 +136,7 @@ defmodule Molt.ReducedCompactTest do
           wait(log, ["error"])
           # Nothing more happens afterwards: no retry.
           Process.sleep(100)
-          events = Molt.Log.read(log)
+          events = Cultivar.Log.read(log)
           assert [%{"body" => %{"reason" => reason, "failed" => true}}] = Enum.filter(events, &(&1["type"] == "compact_skipped"))
           assert reason =~ "even after it was reduced"
           assert [%{"body" => %{"reason" => error}}] = Enum.filter(events, &(&1["type"] == "error"))

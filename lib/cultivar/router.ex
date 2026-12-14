@@ -1,4 +1,4 @@
-defmodule Molt.Router do
+defmodule Cultivar.Router do
   @moduledoc """
   Decides which log an incoming event belongs to and makes sure a loop is
   running for it. `route/1` is the one place that maps sources to logs.
@@ -22,8 +22,8 @@ defmodule Molt.Router do
   """
   def deliver(%{"source" => source, "type" => type} = attrs) do
     log = route(attrs)
-    event = Molt.Event.new(log, source, type, attrs["body"] || %{}, attrs)
-    result = Molt.Log.append(event)
+    event = Cultivar.Event.new(log, source, type, attrs["body"] || %{}, attrs)
+    result = Cultivar.Log.append(event)
     ensure_loop(log)
     result
   end
@@ -32,7 +32,7 @@ defmodule Molt.Router do
   def ensure_loop("notices"), do: :ignore
 
   def ensure_loop(log) do
-    case DynamicSupervisor.start_child(Molt.LoopSup, {Molt.Loop, log}) do
+    case DynamicSupervisor.start_child(Cultivar.LoopSup, {Cultivar.Loop, log}) do
       {:ok, pid} -> {:ok, pid}
       {:error, {:already_started, pid}} -> {:ok, pid}
       other -> other
@@ -41,7 +41,7 @@ defmodule Molt.Router do
 
   @doc "Starts a loop for every log that has unfinished work, or follow-ups waiting to be delivered. Called at boot."
   def resume_all do
-    for log <- Molt.Log.logs(), Molt.Loop.work?(Molt.Log.read(log)), do: ensure_loop(log)
+    for log <- Cultivar.Log.logs(), Cultivar.Loop.work?(Cultivar.Log.read(log)), do: ensure_loop(log)
     :ok
   end
 end

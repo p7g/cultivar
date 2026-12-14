@@ -1,4 +1,4 @@
-defmodule Molt.SandboxTest do
+defmodule Cultivar.SandboxTest do
   @moduledoc """
   Runs the whole system the way it is meant to run: gateway outside, node inside
   the sandbox, started by kernel/run.sh. The model API is a scripted stand-in on
@@ -19,7 +19,7 @@ defmodule Molt.SandboxTest do
     base =
       Path.join(
         System.tmp_dir!(),
-        "molt-sandbox-#{System.pid()}-#{System.unique_integer([:positive])}"
+        "cultivar-sandbox-#{System.pid()}-#{System.unique_integer([:positive])}"
       )
 
     root = Path.join(base, "checkout")
@@ -52,11 +52,11 @@ defmodule Molt.SandboxTest do
     console = connect(root, 240_000)
 
     step("answers through the gateway, which adds the key", fn ->
-      assert ask(console, "hello") == "molt> echo: hello"
+      assert ask(console, "hello") == "cultivar> echo: hello"
       assert_receive {:upstream_key, @key}
 
-      assert inside(console, ~s|System.get_env("MOLT_API_SOCKET")|) ==
-               ~s|"/run/molt/gateway.sock"|
+      assert inside(console, ~s|System.get_env("CULTIVAR_API_SOCKET")|) ==
+               ~s|"/run/cultivar/gateway.sock"|
     end)
 
     step("has no key and no secrets in its environment", fn ->
@@ -108,12 +108,12 @@ defmodule Molt.SandboxTest do
                ":error"
 
       # A name with no entry in /etc/hosts, so that only a real lookup could answer.
-      assert inside(console, "elem(:inet.gethostbyname(~c\"molt-sandbox-probe.example.org\"), 0)") ==
+      assert inside(console, "elem(:inet.gethostbyname(~c\"cultivar-sandbox-probe.example.org\"), 0)") ==
                ":error"
 
       assert inside(
                console,
-               ~s|elem(System.cmd("git", ["ls-remote", "https://github.com/p7g/molt"], stderr_to_stdout: true), 1) != 0|
+               ~s|elem(System.cmd("git", ["ls-remote", "https://github.com/p7g/cultivar"], stderr_to_stdout: true), 1) != 0|
              ) == "true"
 
       assert inside(
@@ -146,7 +146,7 @@ defmodule Molt.SandboxTest do
                ":ok"
 
       assert inside(console, "File.write(\"/usr/bin/probe\", \"x\")") == "{:error, :erofs}"
-      assert inside(console, "File.write(\"/run/molt/probe\", \"x\")") == "{:error, :erofs}"
+      assert inside(console, "File.write(\"/run/cultivar/probe\", \"x\")") == "{:error, :erofs}"
       assert File.read!(Path.join(root, "kernel/watchdog.sh")) =~ "The watchdog."
     end)
 
@@ -200,14 +200,14 @@ defmodule Molt.SandboxTest do
       before = git!(root, ["rev-parse", "HEAD"])
 
       source =
-        "defmodule Molt.Hello do\n  @moduledoc \"Says hi.\"\n  def hi, do: :hi_from_inside\nend\n"
+        "defmodule Cultivar.Hello do\n  @moduledoc \"Says hi.\"\n  def hi, do: :hi_from_inside\nend\n"
 
       code =
-        ~s|{:ok, w} = Molt.Promoter.checkout(); File.write!(Path.join(w.path, "lib/molt/hello.ex"), #{inspect(source)}); Molt.Promoter.promote(w.path, "add hello") \|> case do {:ok, _} -> :promoted; other -> other end|
+        ~s|{:ok, w} = Cultivar.Promoter.checkout(); File.write!(Path.join(w.path, "lib/cultivar/hello.ex"), #{inspect(source)}); Cultivar.Promoter.promote(w.path, "add hello") \|> case do {:ok, _} -> :promoted; other -> other end|
 
       # The promote does not return: what comes back is the result the new code showed the model.
       assert inside(console, code) =~ ~r/^\{:ok, "[0-9a-f]{40}"\}$/
-      assert inside(console, "Molt.Hello.hi()") == ":hi_from_inside"
+      assert inside(console, "Cultivar.Hello.hi()") == ":hi_from_inside"
       assert git!(root, ["rev-parse", "HEAD"]) != before
       assert git!(root, ["status", "--porcelain"]) == ""
     end)
@@ -227,7 +227,7 @@ defmodule Molt.SandboxTest do
 
     step("is restarted, still sandboxed, when it stops responding", fn ->
       # This connection's conversation is its own log (not `console`): the file to watch is that one's.
-      {conversation, _} = Code.eval_string(inside(console, "Process.get(:molt_turn).log"))
+      {conversation, _} = Code.eval_string(inside(console, "Process.get(:cultivar_turn).log"))
       :gen_tcp.send(console, ~s|eval: System.cmd("kill", ["-STOP", System.pid()])\n|)
       old = File.read!(Path.join(root, "data/node.pid"))
 
@@ -253,14 +253,14 @@ defmodule Molt.SandboxTest do
       )
 
       console = connect(root, 60_000)
-      assert ask(console, "back?") == "molt> echo: back?"
+      assert ask(console, "back?") == "cultivar> echo: back?"
 
       assert inside(
                console,
                "File.write(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, \"x\")"
              ) == "{:error, :erofs}"
 
-      assert inside(console, "Molt.Hello.hi()") == ":hi_from_inside"
+      assert inside(console, "Cultivar.Hello.hi()") == ":hi_from_inside"
     end)
 
     step("stops cleanly, leaving nothing running", fn ->
@@ -287,7 +287,7 @@ defmodule Molt.SandboxTest do
   # Evaluates one line of code inside the node and returns the inspected value.
   defp inside(console, code) do
     case ask(console, "eval: " <> code) do
-      "molt> done: => " <> value -> value
+      "cultivar> done: => " <> value -> value
       other -> other
     end
   end
@@ -299,7 +299,7 @@ defmodule Molt.SandboxTest do
 
   defp reply(console) do
     case :gen_tcp.recv(console, 0, 600_000) do
-      {:ok, "molt> " <> _ = line} -> String.trim_trailing(line, "\n")
+      {:ok, "cultivar> " <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, "[error]" <> _ = line} -> String.trim_trailing(line, "\n")
       {:ok, _other} -> reply(console)
     end
@@ -314,7 +314,7 @@ defmodule Molt.SandboxTest do
   defp try_connect(path, deadline) do
     with {:ok, socket} <-
            :gen_tcp.connect({:local, path}, 0, [:binary, packet: :line, active: false], 1_000),
-         {:ok, "molt console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
+         {:ok, "cultivar console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
       socket
     else
       _ ->
@@ -369,16 +369,16 @@ defmodule Molt.SandboxTest do
 
   defp start(base, root, state, upstream) do
     env = [
-      {"MOLT_STATE", state},
-      {"MOLT_GATEWAY_UPSTREAM", upstream},
-      {"MOLT_HEARTBEAT_MS", "500"},
-      {"MOLT_WATCHDOG_STALE_S", "6"},
-      {"MOLT_WATCHDOG_GRACE_S", "60"},
-      {"MOLT_WATCHDOG_POLL_S", "1"},
+      {"CULTIVAR_STATE", state},
+      {"CULTIVAR_GATEWAY_UPSTREAM", upstream},
+      {"CULTIVAR_HEARTBEAT_MS", "500"},
+      {"CULTIVAR_WATCHDOG_STALE_S", "6"},
+      {"CULTIVAR_WATCHDOG_GRACE_S", "60"},
+      {"CULTIVAR_WATCHDOG_POLL_S", "1"},
       {"MIX_ENV", "dev"},
       {"ANTHROPIC_API_KEY", nil},
-      {"MOLT_SANDBOX", nil},
-      {"MOLT_BACKEND", nil}
+      {"CULTIVAR_SANDBOX", nil},
+      {"CULTIVAR_BACKEND", nil}
     ]
 
     {_, 0} =

@@ -4,7 +4,7 @@ These are the few things about this system that must not change without the
 owner deciding so. Each one comes with its reason. This file is frozen: you
 cannot change it through the promoter.
 
-1. **Source changes go through `Molt.Promoter` only.**
+1. **Source changes go through `Cultivar.Promoter` only.**
    It tests a change in a fresh VM before the running node loads it, and it
    keeps git, the loaded code and the `last-good` tag in step. Editing files in
    the main checkout, or compiling modules straight into the node, skips all of
@@ -24,7 +24,7 @@ cannot change it through the promoter.
 4. **The log is append-only and its envelope is stable.**
    Every reader of the system, present and future, depends on it. Add fields;
    do not repurpose or remove them. If the prompt needs to be shorter, change
-   `Molt.Context`, which builds a view of the log. Never rewrite a log.
+   `Cultivar.Context`, which builds a view of the log. Never rewrite a log.
 
 5. **Keep state on disk as plain data.**
    Any process may be killed and restarted at any time, by a crash, a code

@@ -1,11 +1,11 @@
-defmodule Molt.Health do
+defmodule Cultivar.Health do
   @moduledoc "Self-checks: one for the heartbeat and one run in the live node after every promotion."
 
-  @core [Molt.Log, Molt.Budget, Molt.Promoter, Molt.LoopSup, Molt.Tasks]
+  @core [Cultivar.Log, Cultivar.Budget, Cultivar.Promoter, Cultivar.LoopSup, Cultivar.Tasks]
 
   @doc "True if the core processes are alive and the log answers."
   def alive? do
-    Enum.all?(@core, &is_pid(Process.whereis(&1))) and is_list(Molt.Log.read("health"))
+    Enum.all?(@core, &is_pid(Process.whereis(&1))) and is_list(Cultivar.Log.read("health"))
   catch
     _, _ -> false
   end
@@ -17,7 +17,7 @@ defmodule Molt.Health do
   """
   def check do
     with true <- alive?() || {:error, :core_not_alive},
-         %{"ok" => true, "value" => "2"} <- Molt.Eval.run("1 + 1", timeout: 10_000) do
+         %{"ok" => true, "value" => "2"} <- Cultivar.Eval.run("1 + 1", timeout: 10_000) do
       :ok
     else
       {:error, reason} -> {:error, reason}

@@ -1,6 +1,6 @@
-defmodule Molt.Model.OpenAITest do
+defmodule Cultivar.Model.OpenAITest do
   use ExUnit.Case
-  alias Molt.Model.OpenAI
+  alias Cultivar.Model.OpenAI
 
   # A reply as DeepSeek sends it, with reasoning and two tool calls.
   @raw %{
@@ -26,16 +26,16 @@ defmodule Molt.Model.OpenAITest do
     test "has the model, the system prompt first, and the single eval tool, and nothing else" do
       wire = OpenAI.to_wire(%{system: "sys", messages: [%{role: "user", text: "hi"}]})
       assert Map.keys(wire) |> Enum.sort() == ["messages", "model", "tools"]
-      assert wire["model"] == Molt.Config.get(:model_id)
+      assert wire["model"] == Cultivar.Config.get(:model_id)
       assert [%{"role" => "system", "content" => "sys"}, %{"role" => "user", "content" => "hi"}] = wire["messages"]
 
       assert [%{"type" => "function", "function" => %{"name" => "eval", "description" => _, "parameters" => %{"type" => "object", "required" => ["code"], "properties" => %{"code" => _, "timeout_s" => _}}}}] = wire["tools"]
     end
 
     test "a model id can be given for one call without touching the settings" do
-      configured = Molt.Config.get(:model_id)
+      configured = Cultivar.Config.get(:model_id)
       assert OpenAI.to_wire(%{system: "s", messages: []}, model_id: "for-this-call-only")["model"] == "for-this-call-only"
-      assert Molt.Config.get(:model_id) == configured
+      assert Cultivar.Config.get(:model_id) == configured
     end
 
     test "empty text never reaches the API" do
@@ -173,12 +173,12 @@ defmodule Molt.Model.OpenAITest do
   end
 
   test "the backend is selected with \"openai\"" do
-    T.with_env(:backend, "openai", fn -> assert Molt.Model.backend() == Molt.Model.OpenAI end)
+    T.with_env(:backend, "openai", fn -> assert Cultivar.Model.backend() == Cultivar.Model.OpenAI end)
   end
 
-  test "settings: the key comes from MOLT_API_KEY and the base depends on the backend" do
-    assert Molt.Config.get(:openai_api_key) == System.get_env("MOLT_API_KEY")
-    T.with_env(:backend, "openai", fn -> if System.get_env("MOLT_API_BASE") == nil, do: assert(Molt.Config.get(:api_base) == "https://api.openai.com/v1") end)
+  test "settings: the key comes from CULTIVAR_API_KEY and the base depends on the backend" do
+    assert Cultivar.Config.get(:openai_api_key) == System.get_env("CULTIVAR_API_KEY")
+    T.with_env(:backend, "openai", fn -> if System.get_env("CULTIVAR_API_BASE") == nil, do: assert(Cultivar.Config.get(:api_base) == "https://api.openai.com/v1") end)
   end
 
   describe "over HTTP" do
@@ -286,11 +286,11 @@ defmodule Molt.Model.OpenAITest do
     end
 
     test "the pause before a retry grows with the attempt and comes from the :retry_base_ms setting" do
-      T.with_env(:retry_base_ms, 7, fn -> assert Enum.map(1..3, &Molt.Model.retry_pause/1) == [7, 28, 63] end)
+      T.with_env(:retry_base_ms, 7, fn -> assert Enum.map(1..3, &Cultivar.Model.retry_pause/1) == [7, 28, 63] end)
       # Unset (the suite sets it to a few milliseconds), the pauses are 2 s, 8 s and 18 s.
       T.with_env(:retry_base_ms, nil, fn ->
-        Application.delete_env(:molt, :retry_base_ms)
-        assert Enum.map(1..3, &Molt.Model.retry_pause/1) == [2_000, 8_000, 18_000]
+        Application.delete_env(:cultivar, :retry_base_ms)
+        assert Enum.map(1..3, &Cultivar.Model.retry_pause/1) == [2_000, 8_000, 18_000]
       end)
     end
 
@@ -312,7 +312,7 @@ defmodule Molt.Model.OpenAITest do
     end
 
     test "talks to the gateway over a socket file and never sends a key, even if it has one" do
-      path = Path.join(System.tmp_dir!(), "molt-gw-oa-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
+      path = Path.join(System.tmp_dir!(), "cultivar-gw-oa-#{System.pid()}-#{System.unique_integer([:positive])}.sock")
       {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ifaddr: {:local, path}])
       test = self()
 

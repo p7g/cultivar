@@ -1,4 +1,4 @@
-defmodule Molt.Model.Anthropic do
+defmodule Cultivar.Model.Anthropic do
   @moduledoc """
   The Anthropic Messages API backend, over plain `:httpc`.
 
@@ -7,7 +7,7 @@ defmodule Molt.Model.Anthropic do
   and sent back unchanged on later calls, which is what the API expects for
   blocks such as reasoning.
 
-  Settings (see `Molt.Config`): `:model_id`, `:cache_ttl` ("5m" or "1h": the lifetime asked of every cache breakpoint;
+  Settings (see `Cultivar.Config`): `:model_id`, `:cache_ttl` ("5m" or "1h": the lifetime asked of every cache breakpoint;
   the breakdown by lifetime is in `usage.cache_creation`), and one of two ways to reach the API.
 
     * `:api_socket` — the gateway's socket file. This is the normal setup: the
@@ -15,12 +15,12 @@ defmodule Molt.Model.Anthropic do
     * `:api_base` and `:api_key` — a direct connection, for running without a
       gateway. With no key set, no key header is sent.
   """
-  @behaviour Molt.Model
+  @behaviour Cultivar.Model
 
   @eval_tool %{
     "name" => "eval",
     "description" =>
-      "Evaluate Elixir code inside the running molt node and return its output and value. " <>
+      "Evaluate Elixir code inside the running cultivar node and return its output and value. " <>
         "Each call starts with no variables.",
     "input_schema" => %{
       "type" => "object",
@@ -76,7 +76,7 @@ defmodule Molt.Model.Anthropic do
   # The breakpoint marker. Every breakpoint gets the same lifetime: the API requires longer ones to
   # come before shorter ones, and one setting (`:cache_ttl`, "5m" or "1h") is simpler than mixing.
   defp cache_control do
-    case Molt.Config.get(:cache_ttl) do
+    case Cultivar.Config.get(:cache_ttl) do
       "1h" -> %{"type" => "ephemeral", "ttl" => "1h"}
       _ -> %{"type" => "ephemeral"}
     end
@@ -111,8 +111,8 @@ defmodule Molt.Model.Anthropic do
   """
   def to_wire(%{system: system, messages: messages} = view, opts \\ []) do
     %{
-      "model" => opts[:model_id] || Molt.Config.get(:model_id),
-      "max_tokens" => opts[:max_tokens] || Molt.Config.get(:max_output_tokens) || 16_000,
+      "model" => opts[:model_id] || Cultivar.Config.get(:model_id),
+      "max_tokens" => opts[:max_tokens] || Cultivar.Config.get(:max_output_tokens) || 16_000,
       "system" => system_blocks(system, view[:system_shared]),
       "tools" => [@eval_tool],
       "messages" => messages |> Enum.map(&wire_message(&1, system_sha(system))) |> merge_turns() |> mark_last_message()
@@ -158,7 +158,7 @@ defmodule Molt.Model.Anthropic do
       end
 
     extra = %{"content" => content, "stop_reason" => response["stop_reason"], "usage" => response["usage"]}
-    # The backend-neutral flag (see `Molt.Model.truncated?/1`); left out of ordinary replies.
+    # The backend-neutral flag (see `Cultivar.Model.truncated?/1`); left out of ordinary replies.
     extra = if response["stop_reason"] == "max_tokens", do: Map.put(extra, "truncated", true), else: extra
     %{text: text, evals: evals, extra: extra}
   end
@@ -174,7 +174,7 @@ defmodule Molt.Model.Anthropic do
   # made with, and this system's prompt changes only when `priv/prompt.md` is edited.
   # Blocks made under a different prompt (or before this was recorded) are left out.
   # Also left out: a reply made by the fallback (`reasoning_ok` false), whose reasoning is bound to a request that had none.
-  # The same for a reply made before the latest compaction (`stale_reasoning`, set by `Molt.Context`): it was
+  # The same for a reply made before the latest compaction (`stale_reasoning`, set by `Cultivar.Context`): it was
   # made under the whole earlier conversation, which the request no longer holds. Sending it would be refused
   # with "bound to a different conversation" and cost a call.
   # A reply that was cut off (`extra["truncated"]`) is sent without its reasoning and without blank text: a block cut
@@ -227,7 +227,7 @@ defmodule Molt.Model.Anthropic do
         {:ok, JSON.decode!(response)}
 
       {:ok, {{_, status, _}, _headers, _response}} when status in [500, 502, 503, 529] and attempt < 4 ->
-        Process.sleep(Molt.Model.retry_pause(attempt))
+        Process.sleep(Cultivar.Model.retry_pause(attempt))
         post(path, body, attempt + 1)
 
       {:ok, {{_, status, _}, _headers, response}} ->
@@ -239,13 +239,13 @@ defmodule Molt.Model.Anthropic do
   end
 
   @version {~c"anthropic-version", ~c"2023-06-01"}
-  @profile :molt_gateway
+  @profile :cultivar_gateway
 
   defp request(path, json) do
-    case Molt.Config.get(:api_socket) do
+    case Cultivar.Config.get(:api_socket) do
       nil ->
-        url = String.to_charlist(Molt.Config.get(:api_base) <> path)
-        key = Molt.Config.get(:api_key)
+        url = String.to_charlist(Cultivar.Config.get(:api_base) <> path)
+        key = Cultivar.Config.get(:api_key)
         headers = [@version] ++ if(key, do: [{~c"x-api-key", String.to_charlist(key)}], else: [])
         :httpc.request(:post, {url, headers, ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000] ++ tls(url), body_format: :binary)
 

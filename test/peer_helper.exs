@@ -1,6 +1,6 @@
 defmodule Peers do
   @moduledoc """
-  Real extra nodes for the cluster tests: OTP's `:peer` starts a separate molt node (own data directory, own logs, fake
+  Real extra nodes for the cluster tests: OTP's `:peer` starts a separate cultivar node (own data directory, own logs, fake
   model) on this machine's loopback, running the compiled code of the test VM. Needs `epmd`; tests that use it are tagged
   `:distributed`. `start_here/0` makes the test VM itself a distributed node.
 
@@ -26,7 +26,7 @@ defmodule Peers do
       node()
     else
       ensure_epmd()
-      name = :"molt_t#{System.unique_integer([:positive])}@127.0.0.1"
+      name = :"cultivar_t#{System.unique_integer([:positive])}@127.0.0.1"
 
       case Node.start(name, :longnames) do
         {:ok, _} -> :ok
@@ -35,7 +35,7 @@ defmodule Peers do
         {:error, _} -> (System.cmd("epmd", ["-daemon"], stderr_to_stdout: true); {:ok, _} = Node.start(name, :longnames))
       end
 
-      Node.set_cookie(:molt_test_cookie)
+      Node.set_cookie(:cultivar_test_cookie)
       node()
     end
   end
@@ -66,19 +66,19 @@ defmodule Peers do
   end
 
   @doc """
-  Starts a peer node. Options: `:config` (extra `:molt` application env, a keyword list), `:root` (its checkout),
+  Starts a peer node. Options: `:config` (extra `:cultivar` application env, a keyword list), `:root` (its checkout),
   `:start` (false to leave the application stopped), `:code_dir` (see below). Returns `%{node: _, pid: _, data: _}`.
   """
   def start(opts \\ []) do
     start_here()
-    data = Path.join(System.tmp_dir!(), "molt-peer-#{System.os_time(:millisecond)}-#{System.unique_integer([:positive])}")
+    data = Path.join(System.tmp_dir!(), "cultivar-peer-#{System.os_time(:millisecond)}-#{System.unique_integer([:positive])}")
     File.mkdir_p!(data)
     name = "p#{System.os_time(:millisecond)}x#{System.unique_integer([:positive])}"
-    # `:code_dir` is a checkout with its own compiled molt (`_build/test`): the peer runs that, not this VM's molt.
+    # `:code_dir` is a checkout with its own compiled cultivar (`_build/test`): the peer runs that, not this VM's cultivar.
     paths =
       case opts[:code_dir] do
         nil -> :code.get_path()
-        dir -> Enum.reject(:code.get_path(), &String.contains?(to_string(&1), "/lib/molt/ebin")) ++ [Path.join(dir, "_build/test/lib/molt/ebin")]
+        dir -> Enum.reject(:code.get_path(), &String.contains?(to_string(&1), "/lib/cultivar/ebin")) ++ [Path.join(dir, "_build/test/lib/cultivar/ebin")]
       end
 
     paths = Enum.flat_map(paths, &["-pa", to_string(&1)])
@@ -89,7 +89,7 @@ defmodule Peers do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: [~c"-setcookie", ~c"molt_test_cookie", ~c"-connect_all", ~c"false" | Enum.map(paths, &String.to_charlist/1)],
+        args: [~c"-setcookie", ~c"cultivar_test_cookie", ~c"-connect_all", ~c"false" | Enum.map(paths, &String.to_charlist/1)],
         wait_boot: 20_000
       })
 
@@ -97,8 +97,8 @@ defmodule Peers do
       [data_dir: data, backend: "fake", console_port: 0, console_socket: nil, api_socket: nil, retry_base_ms: 5, root: opts[:root] || File.cwd!()] ++
         Keyword.get(opts, :config, [])
 
-    for {k, v} <- config, do: :ok = :peer.call(pid, Application, :put_env, [:molt, k, v])
-    if Keyword.get(opts, :start, true), do: {:ok, _} = :peer.call(pid, Application, :ensure_all_started, [:molt], 20_000)
+    for {k, v} <- config, do: :ok = :peer.call(pid, Application, :put_env, [:cultivar, k, v])
+    if Keyword.get(opts, :start, true), do: {:ok, _} = :peer.call(pid, Application, :ensure_all_started, [:cultivar], 20_000)
     %{node: node, pid: pid, data: data}
   end
 

@@ -1,4 +1,4 @@
-defmodule Molt.Trust do
+defmodule Cultivar.Trust do
   @moduledoc """
   Which event sources are trusted, and whether a log is tainted.
 
@@ -15,7 +15,7 @@ defmodule Molt.Trust do
   def trusted?(source), do: source in @trusted or String.starts_with?(source, "node:")
 
   @doc """
-  The source label for a message that arrives from a log on another node (see `Molt.Cluster`). This is the one place
+  The source label for a message that arrives from a log on another node (see `Cultivar.Cluster`). This is the one place
   that decides how trust travels with it: a clean sending log gives `"node:NAME:LOG"`, which is trusted like the
   owner's own loops; a tainted one gives `"node-tainted:NAME:LOG"`, which is not, so it taints the receiving log
   like any untrusted source. `log` is nil for a message that did not come from a loop (then it is clean: it was sent

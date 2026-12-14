@@ -1,7 +1,7 @@
-defmodule Molt.Conversations do
+defmodule Cultivar.Conversations do
   @moduledoc """
   The console's conversations: logs the owner talks to. A console connection starts a new one unless it asks to
-  continue an earlier one (see `Molt.Console`).
+  continue an earlier one (see `Cultivar.Console`).
 
   A conversation id is `YYYYMMDD-HHMMSS-xxxxxxxx`: the UTC time the first message was sent and eight random characters
   (a-z, 2-7), so ids sort by creation time and two started in the same second differ. The old fixed log `console`
@@ -22,7 +22,7 @@ defmodule Molt.Conversations do
     stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%d-%H%M%S")
     random = :crypto.strong_rand_bytes(5) |> Base.encode32(case: :lower, padding: false)
     id = stamp <> "-" <> random
-    if Molt.Log.read(id) == [], do: id, else: new_id()
+    if Cultivar.Log.read(id) == [], do: id, else: new_id()
   end
 
   @doc "True if a log id is a console conversation."
@@ -30,14 +30,14 @@ defmodule Molt.Conversations do
   def conversation?(_), do: false
 
   @doc "The ids of the existing console conversations, in no particular order."
-  def ids, do: Enum.filter(Molt.Log.logs(), &conversation?/1)
+  def ids, do: Enum.filter(Cultivar.Log.logs(), &conversation?/1)
 
   @doc """
   What `/logs` shows, newest first: `%{id, last_at, last_ms, messages, first}` where `messages` counts the `message` events
   and `first` is the start of the first of them.
   """
   def list do
-    for id <- ids(), events = Molt.Log.read(id), events != [] do
+    for id <- ids(), events = Cultivar.Log.read(id), events != [] do
       summary(id, events)
     end
     |> Enum.sort_by(&{&1.last_ms, &1.id}, :desc)
