@@ -145,8 +145,8 @@ test about the node's own requests (`test/gateway_contract_test.exs`) is not tag
 and runs every time. Tests do not sleep to wait for something to start: a turn is
 held open with the fake model's `hold: <key>` and let go with `Molt.Model.Fake.release/1`,
 and the pause before a model call is retried is `attempt² * MOLT_RETRY_BASE_MS`
-(2000 by default, 5 in the suite). The time of each phase of a promotion is in
-`data/last_promotion.json` under `timings_ms`.
+(2000 by default, 5 in the suite). The time of each phase of a promotion (commit, smoke, tests, canary, load and
+total, in ms) is in `data/last_promotion.json` under `timings_ms`.
 
 The acceptance run copies
  the project to a scratch directory, starts a real
