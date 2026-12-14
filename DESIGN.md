@@ -67,7 +67,7 @@ not "repair in place".
 | `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
 | `Molt.Budget` | Caps model calls per hour. |
 | `Molt.Health`, `Molt.Heartbeat` | Self-check, and the file the watchdog watches. |
-| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/context`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
+| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxxxxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/context`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
 | `Molt.Conversations` | Which logs are console conversations (`console` and ids of that form): new ids, listing, last activity, resolving a name or prefix. |
 | `Molt.Window` | The context window of a model and the one compaction threshold (`MOLT_COMPACT_AT`). Window from `MOLT_CONTEXT_WINDOW`, else the gateway (`GET /v1/models/MODEL`, asked once per model), else a "N tokens > M maximum" error; remembered in `data/context_windows.json`. A token threshold is capped at 90% of a known window; unknown window: 100000. |
 | `Molt.Notices` | The fixed `notices` log: notes for the owner that belong to no conversation, and which of them have been shown (derived from `notices_shown` events). |
@@ -270,7 +270,7 @@ the log alone, so the canary (which reads the log from disk) builds the identica
 - A loop wakes on log appends, not on console input. The console is one event
   source among many.
 - **Conversations and notices.** A console connection starts its own conversation
-  (`YYYYMMDD-HHMMSS-xxxx`: sortable, readable, a random suffix and an existence check make it unique)
+  (`YYYYMMDD-HHMMSS-xxxxxxxx`: sortable, readable, a random suffix and an existence check make it unique)
   and its log comes into being with its first message. `/continue` and `/resume`
   attach a connection to an earlier one (only `console` and ids of that form can be
   attached: not `notices`, not tainted logs, not a job's log). Two connections may share one;

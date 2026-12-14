@@ -1,7 +1,7 @@
 defmodule Molt.ConversationsTest do
   use ExUnit.Case
 
-  @id ~r/\A\d{8}-\d{6}-[a-z2-7]{4}\z/
+  @id ~r/\A\d{8}-\d{6}-[a-z2-7]{8}\z/
 
   # A conversation log with some events, `at` seconds in the past.
   defp conversation(texts, at \\ 0) do
@@ -16,10 +16,11 @@ defmodule Molt.ConversationsTest do
   end
 
   test "an id is short, readable, sorts by time and is unique" do
-    ids = for _ <- 1..200, do: Molt.Conversations.new_id()
+    ids = for _ <- 1..2000, do: Molt.Conversations.new_id()
     assert Enum.all?(ids, &Regex.match?(@id, &1))
-    assert String.length(hd(ids)) == 20
-    assert length(Enum.uniq(ids)) == 200
+    assert String.length(hd(ids)) == 24
+    # Most of these are made in the same second, so this is the random part's doing alone.
+    assert length(Enum.uniq(ids)) == 2000
 
     early = "20240101-000000-aaaa"
     late = "20240101-000001-aaaa"
@@ -84,7 +85,7 @@ end
 defmodule Molt.ConsoleSessionTest do
   use ExUnit.Case
 
-  @id ~r/\d{8}-\d{6}-[a-z2-7]{4}/
+  @id ~r/\d{8}-\d{6}-[a-z2-7]{8}/
 
   # A conversation log with some events, `at` seconds in the past.
   defp conversation(texts, at) do
