@@ -78,6 +78,16 @@ defmodule Molt.Config do
   # Idle compaction only happens if the last reported context size is above this.
   defp default(:idle_compact_floor_tokens), do: int("MOLT_IDLE_COMPACT_FLOOR_TOKENS", 30_000)
 
+  # Cluster (see `Molt.Cluster`). Without a name the node is not in a cluster and nothing below is used.
+  # This node's own name, from MOLT_NODE_NAME (the kernel's launcher sets it).
+  defp default(:node_name), do: System.get_env("MOLT_NODE_NAME")
+  # The peers' names, from MOLT_NODE_PEERS (comma-separated). A name is the node molt@NAME.molt; a name with an @ is taken as a whole node name.
+  defp default(:node_peers), do: (System.get_env("MOLT_NODE_PEERS") || "") |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+  # How often a peer that is not connected is tried again, in ms (MOLT_CLUSTER_RETRY_MS).
+  defp default(:cluster_retry_ms), do: int("MOLT_CLUSTER_RETRY_MS", 5_000)
+  # The time limit of a plain call to a peer (asking its commit, say), in ms (MOLT_CLUSTER_CALL_MS).
+  defp default(:cluster_call_ms), do: int("MOLT_CLUSTER_CALL_MS", 5_000)
+
   defp int(var, fallback) do
 
     case System.get_env(var) do

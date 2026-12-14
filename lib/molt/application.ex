@@ -13,6 +13,7 @@ defmodule Molt.Application do
       Molt.Log,
       Molt.Budget,
       Molt.Promoter,
+      Molt.Cluster,
       {DynamicSupervisor, name: Molt.LoopSup, max_restarts: 100, max_seconds: 10},
       Molt.Heartbeat,
       Molt.Console,
