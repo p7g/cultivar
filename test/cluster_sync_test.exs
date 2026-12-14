@@ -1,32 +1,29 @@
-defmodule Molt.ClusterSyncTest do
+defmodule Molt.ClusterSyncRig do
   @moduledoc """
-  A promotion reaching every node, with real nodes: each peer has its own git checkout (a copy of this one, with a tiny
-  test suite so that the promoter's checks, which run the real smoke test and `mix test` in it, are quick), its own
-  compiled code (`_build/test`) and its own data directory.
+  What the `Molt.ClusterSync*Test` modules share: pairs of real nodes (`:peer`), each with its own git checkout (a copy of
+  this one, with a tiny test suite so that the promoter's checks, which run the real smoke test and `mix test` in it, are
+  quick), its own copy of the compiled code (`_build/test`: a commit a peer takes is compiled there and loaded from there
+  by `Molt.Reload`, and one test damages that copy) and its own data directory.
+
+  The checks a peer makes of an offered commit (a smoke test and `mix test` in fresh VMs, a few seconds together) run for
+  real in exactly one test, `Molt.ClusterSyncRealTest`. Everywhere else `start_pair` sets `adopt_checks: :skip` on the peers,
+  or `{:fail, reason}` (see `Molt.Promoter.adopt/2`), so those tests are about the cluster's behaviour and not the checks.
   """
-  use ExUnit.Case
-  @moduletag :distributed
-  @moduletag timeout: 600_000
+  import ExUnit.Callbacks, only: [on_exit: 1]
   Code.require_file("peer_helper.exs", __DIR__)
 
-  setup_all do
-    Peers.start_here()
-    :ok
-  end
 
-  # -- helpers ----------------------------------------------------------------
-
-  defp git(dir, args) do
+  def git(dir, args) do
     {out, 0} = System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t"] ++ args, cd: dir, stderr_to_stdout: true)
     String.trim(out)
   end
 
-  defp make_repo do
+  def make_repo do
     dir = Path.join(System.tmp_dir!(), "molt-repo-#{System.os_time(:millisecond)}-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(dir, "test"))
     here = File.cwd!()
     for entry <- ["lib", "priv", "kernel", "mix.exs", ".gitignore"], do: File.cp_r!(Path.join(here, entry), Path.join(dir, entry))
-    for file <- ["test_helper.exs", "gateway_harness.exs"], do: File.cp!(Path.join(here, "test/" <> file), Path.join(dir, "test/" <> file))
+    for file <- ["test_helper.exs", "gateway_harness.exs", "peer_helper.exs"], do: File.cp!(Path.join(here, "test/" <> file), Path.join(dir, "test/" <> file))
     File.write!(Path.join(dir, "test/tiny_test.exs"), "defmodule TinyTest do\n  use ExUnit.Case\n  test \"works\", do: assert(1 + 1 == 2)\nend\n")
     git(dir, ["init", "-q", "-b", "main"])
     git(dir, ["add", "-A"])
@@ -38,7 +35,7 @@ defmodule Molt.ClusterSyncTest do
 
   # Starts two nodes `a` and `b` (each with its own checkout) that know each other, and also a third peer that does not exist.
   # `prepare.(a_repo, b_repo)` runs before the nodes start. Returns a map.
-  defp start_pair(prepare \\ fn _, _ -> :ok end, config \\ []) do
+  def start_pair(prepare \\ fn _, _ -> :ok end, config \\ []) do
     # one history, copied: two repos made separately would have different first commits whenever the clock ticked between them
     a_repo = make_repo()
     b_repo = a_repo <> "-b"
@@ -50,7 +47,7 @@ defmodule Molt.ClusterSyncTest do
 
     for {k, other} <- [a: :b, b: :a] do
       peers = [names[other]] ++ if(k == :a, do: ["ghost@127.0.0.1"], else: [])
-      settings = [node_name: Atom.to_string(k), node_peers: peers, cluster_retry_ms: 300, cluster_call_ms: 10_000, cluster_sync_ms: 600_000, cluster_adopt_ms: 400_000] ++ config
+      settings = [node_name: Atom.to_string(k), node_peers: peers, cluster_retry_ms: 300, cluster_call_ms: 10_000, cluster_sync_ms: 600_000, cluster_adopt_ms: 400_000, adopt_checks: :skip] ++ config
       for {key, v} <- settings, do: :ok = :peer.call(nodes[k].pid, Application, :put_env, [:molt, key, v])
     end
 
@@ -59,13 +56,13 @@ defmodule Molt.ClusterSyncTest do
     %{repos: repos, nodes: nodes, names: names}
   end
 
-  defp rpc(n, m, f, a \\ [], timeout \\ 600_000), do: :erpc.call(n.node, m, f, a, timeout)
-  defp commit(n), do: rpc(n, Molt.Cluster, :commit)
-  defp console(n), do: rpc(n, Molt.Log, :read, ["console"])
-  defp notes(n), do: for(%{"type" => "peer_promotion", "body" => b} <- console(n), do: b)
-  defp wait_connected(n, name), do: Peers.wait(fn -> name in rpc(n, Molt.Cluster, :connected) end, 30_000)
+  def rpc(n, m, f, a \\ [], timeout \\ 600_000), do: :erpc.call(n.node, m, f, a, timeout)
+  def commit(n), do: rpc(n, Molt.Cluster, :commit)
+  def console(n), do: rpc(n, Molt.Log, :read, ["console"])
+  def notes(n), do: for(%{"type" => "peer_promotion", "body" => b} <- console(n), do: b)
+  def wait_connected(n, name), do: Peers.wait(fn -> name in rpc(n, Molt.Cluster, :connected) end, 30_000)
 
-  defp commit_file(repo, path, text, message) do
+  def commit_file(repo, path, text, message) do
     File.mkdir_p!(Path.dirname(Path.join(repo, path)))
     File.write!(Path.join(repo, path), text)
     git(repo, ["add", "-A"])
@@ -73,12 +70,32 @@ defmodule Molt.ClusterSyncTest do
     git(repo, ["rev-parse", "HEAD"])
   end
 
-  @probe "defmodule Molt.Probe do\n  def hi, do: :hello\nend\n"
+  def probe, do: "defmodule Molt.Probe do\n  def hi, do: :hello\nend\n"
 
-  # -- tests --------------------------------------------------------------------
+end
+
+defmodule Molt.ClusterSyncRealTest do
+  @moduledoc """
+  The one test in which a peer's checks of a promoted commit are the real ones (see `Molt.ClusterSyncRig`).
+
+  The cluster sync tests are `async: true`, which here means only that these two modules run at the same time (every other
+  module is synchronous, and the synchronous ones run afterwards): they share nothing but the test VM's distribution,
+  and each test has its own nodes, checkouts and data directories.
+  """
+  use ExUnit.Case, async: true
+  @moduletag :distributed
+  @moduletag timeout: 600_000
+  import Molt.ClusterSyncRig
+  @probe Molt.ClusterSyncRig.probe()
+
+  setup_all do
+    Peers.start_here()
+    :ok
+  end
 
   test "a promotion on a is carried to b, which checks and loads it; the promoting log gets a note per peer" do
-    %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair()
+    # the one test that goes through the peer's real checks: smoke test and unit tests in fresh VMs, built from nothing
+    %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair(fn _, _ -> :ok end, adopt_checks: :real)
     wait_connected(a, names.b)
     wait_connected(b, "a" |> then(fn _ -> Atom.to_string(a.node) end))
     # b has a log, so that it gets the `code_changed` announcement
@@ -109,12 +126,27 @@ defmodule Molt.ClusterSyncTest do
     assert {:ok, holder2} = rpc(b, Molt.Cluster.Sync, :lock, [2_000])
     rpc(b, Molt.Cluster.Sync, :release, [holder2])
   end
+end
+
+defmodule Molt.ClusterSyncTest do
+  @moduledoc "The cluster's behaviour around a promotion, with the peers' checks replaced (see `Molt.ClusterSyncRig`)."
+  use ExUnit.Case, async: true
+  @moduletag :distributed
+  @moduletag timeout: 600_000
+  import Molt.ClusterSyncRig
+  @probe Molt.ClusterSyncRig.probe()
+
+  setup_all do
+    Peers.start_here()
+    :ok
+  end
 
   test "a peer that finds a commit broken refuses it, keeps its code, and the note comes back" do
-    %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair()
+    # what the peer's checks find is replaced here (the real checks are run by the first test)
+    %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair(fn _, _ -> :ok end, adopt_checks: {:fail, {:tests_failed, "1 test, 1 failure"}})
     wait_connected(a, names.b)
     before = commit(b)
-    tip = commit_file(repos.a, "test/broken_test.exs", "defmodule BrokenTest do\n  use ExUnit.Case\n  test \"fails\", do: assert(false)\nend\n", "break")
+    tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "break")
     assert commit(a) == tip
 
     assert {:error, {:tests_failed, _}} = rpc(a, Molt.Cluster.Sync, :push, [names.b])
@@ -173,10 +205,10 @@ defmodule Molt.ClusterSyncTest do
   end
 
   test "one promotion at a time across the cluster" do
-    %{nodes: %{a: a, b: b}, repos: _repos, names: names} = start_pair(fn _, _ -> :ok end, cluster_lock_ms: 1_000)
+    %{nodes: %{a: a, b: b}, repos: _repos, names: names} = start_pair(fn _, _ -> :ok end, cluster_lock_ms: 200)
     wait_connected(a, names.b)
     {:ok, holder} = rpc(a, Molt.Cluster.Sync, :lock, [2_000])
-    assert rpc(b, Molt.Cluster.Sync, :lock, [300]) == {:error, :lock_timeout}
+    assert rpc(b, Molt.Cluster.Sync, :lock, [100]) == {:error, :lock_timeout}
 
     {:ok, w} = rpc(b, Molt.Promoter, :checkout)
     File.write!(Path.join(w.path, "lib/molt/probe.ex"), @probe)

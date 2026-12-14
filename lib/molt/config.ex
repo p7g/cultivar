@@ -94,6 +94,9 @@ defmodule Molt.Config do
   defp default(:cluster_adopt_ms), do: int("MOLT_CLUSTER_ADOPT_MS", 600_000)
   # How often a node compares its commit with every connected peer's, besides when a peer connects, in ms (MOLT_CLUSTER_SYNC_MS).
   defp default(:cluster_sync_ms), do: int("MOLT_CLUSTER_SYNC_MS", 60_000)
+  # What a peer does to check a commit it is offered: `:real` runs the smoke test and the unit tests in fresh VMs.
+  # Only tests set anything else (see `Molt.Promoter.adopt/2`); there is no environment variable on purpose.
+  defp default(:adopt_checks), do: :real
 
   defp int(var, fallback) do
 

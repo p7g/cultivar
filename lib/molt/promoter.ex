@@ -212,8 +212,7 @@ defmodule Molt.Promoter do
   defp adopt_check_and_load(root, path, head, tip) do
     with :ok <- kernel_untouched(root, head, tip),
          {:ok, _} <- worktree_at(root, path, tip),
-         :ok <- passes(path, :smoke_test_failed, ["run", "--no-start", Path.join(root, "kernel/smoke_test.exs")]),
-         :ok <- passes(path, :tests_failed, @unit_tests),
+         :ok <- adopt_checks(root, path),
          :ok <- fast_forward(root, tip),
          :ok <- load(root, head) do
       Molt.Sh.git(root, ["tag", "-f", "last-good", tip])
@@ -224,12 +223,24 @@ defmodule Molt.Promoter do
     end
   end
 
-  # A detached worktree of the commit, with this node's compiled code copied in so that checking it does not start from nothing.
-  defp worktree_at(root, path, tip) do
-    with {:ok, out} <- Molt.Sh.git(root, ["worktree", "add", "-q", "--detach", path, tip]) do
-      build = Path.join(root, "_build/test")
-      if File.dir?(build), do: (File.mkdir_p(Path.join(path, "_build")); File.cp_r(build, Path.join(path, "_build/test")))
-      {:ok, out}
+  # A detached worktree of the commit. It is built from nothing, exactly as the promoting node builds a change:
+  # no compiled code is copied in, so a stale build cannot hide a broken commit.
+  defp worktree_at(root, path, tip), do: Molt.Sh.git(root, ["worktree", "add", "-q", "--detach", path, tip])
+
+  # The checks a peer makes of a commit it is offered: the smoke test and the unit tests, in fresh VMs.
+  # Only tests change this, through the `:adopt_checks` setting: `:skip` passes without running them, `{:fail, reason}`
+  # refuses with `reason` (say `{:tests_failed, "..."}`). Anything else (the default is `:real`) runs them.
+  defp adopt_checks(root, path) do
+    case Molt.Config.get(:adopt_checks) do
+      :skip ->
+        :ok
+
+      {:fail, reason} ->
+        {:error, reason}
+
+      _real ->
+        with :ok <- passes(path, :smoke_test_failed, ["run", "--no-start", Path.join(root, "kernel/smoke_test.exs")]),
+             do: passes(path, :tests_failed, @unit_tests)
     end
   end
 

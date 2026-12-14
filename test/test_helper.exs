@@ -24,6 +24,7 @@ Application.put_env(:molt, :retry_base_ms, 5)
 {:ok, _} = Application.ensure_all_started(:molt)
 
 Code.require_file("gateway_harness.exs", __DIR__)
+Code.require_file("peer_helper.exs", __DIR__)
 
 defmodule T do
   @moduledoc "Helpers shared by the tests."
@@ -92,6 +93,8 @@ end
 
 ExUnit.after_suite(fn _ ->
   Application.stop(:molt)
+  # the distributed tests' node and, if this run started it, epmd (see `Peers.shutdown/0`)
+  Peers.shutdown()
   File.rm_rf!(data)
 end)
 ExUnit.start(exclude: [:acceptance, :sandbox, :cluster], capture_log: true)
