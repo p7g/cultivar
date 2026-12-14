@@ -92,6 +92,10 @@ them, by hand.
   checked it, encoded again, never the node's own bytes.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container. The node,
   and everything it starts, runs through it.
+- `kernel/link.exs` joins nodes on different machines into one cluster while
+  each node still has no network (see "A cluster of nodes"). `kernel/node.sh`
+  is what the watchdog starts inside the sandbox: the inside half of the link,
+  in a cluster, and then the node.
 - `kernel/watchdog.sh` runs as a separate OS process, outside the sandbox. It
   starts the node and watches its heartbeat. If the node dies or goes quiet
   while unverified code is checked out, it resets the source to the `last-good`
@@ -118,7 +122,8 @@ them, by hand.
 Inside, there is no network, no view of other processes, no home directory, no
 capabilities, and a clean environment. The checkout is writable except for the
 kernel. Two socket files are the only ways across: the gateway's, for model
-calls, and the console's, for the owner. The gateway's state directory
+calls, and the console's, for the owner. In a cluster there is also one socket
+file per peer, and one the node listens on, which only the link uses. The gateway's state directory
 (`~/.molt` by default) holds the key, the budget counters and the usage log,
 and is not visible inside at all.
 
@@ -261,6 +266,69 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   A `queued` event is held until the turn has ended (see "Steering and
   follow-ups"). `cancel` is the exception: it kills the running turn.
 - After a code change each loop rebuilds its state at the next turn boundary.
+
+## A cluster of nodes
+
+One molt can run as several nodes on several machines: the same body, one line
+of self-made commits, with each conversation's loop running on the machine
+that suits it. The nodes are joined by Erlang's own distribution, so a process
+on one node can call or message a process on another as if it were local.
+
+What is built is the kernel's part: getting that traffic across the sandbox
+boundary without giving the node a network.
+
+```
+  machine "mac"                                         machine "vps"
+  inside the sandbox        outside                     outside         inside
+  ------------------        -------                     -------         ------
+  node  -> 127.0.0.2:9100
+           link (inside) -> peer-vps.sock
+                            link (outside) --- TCP ---> link (outside)
+                                                        -> in.sock
+                                                           link (inside) -> 127.0.0.1:9100  node
+```
+
+- The node only ever talks to its own loopback. Each peer is a loopback
+  address there, in the order of the peer list, and every node listens on port
+  9100 of its own loopback. There is no port mapper.
+- `kernel/link.exs` runs as two processes. The inside half joins the loopback
+  addresses to socket files. The outside half is the only part with a network:
+  it connects out only to the addresses in the owner's peer list
+  (`MOLT_CLUSTER_PEERS`), and accepts connections only from those hosts.
+- The link is a pipe, not a filter. It decides where connections may go and
+  does not look at what is said over them. (The gateway is the other kind: it
+  reads every request.)
+- The node is told its own name and its peers' names, never their addresses.
+  It cannot add a peer: the list is in the launcher's environment, outside.
+- The cluster's shared secret (`~/.molt/cookie`) reaches the node as a file,
+  never on a command line. It is not what keeps strangers out. The peer list,
+  and the access rules of the network between the machines, are.
+
+Decisions taken, and who builds them:
+
+1. **One molt, not several.** One body and one line of commits for the whole
+   cluster. Body, to do: a promotion is made on one node, and the others fetch
+   the commit, run their own health check and load it; a node that fails the
+   new code lags and reports rather than forcing everyone back.
+2. **One trust domain.** Connected nodes can run code on each other, so every
+   machine in the peer list is trusted as much as any other. What a peer can
+   reach on this machine is whatever this node's sandbox allows. A machine that
+   should be trusted less does not belong in the peer list.
+3. **A log lives on one node.** Body, to do: a log's home is fixed when it is
+   created, by the source that started it, and its loop runs there. Loops on
+   different nodes work together by appending messages to each other's logs.
+   A message from another log carries that log's taint with it.
+4. **Keys and budgets stay per machine.** Each machine runs its own gateway.
+5. **Peers that go quiet.** A peer whose connection closes is noticed at once.
+   One that goes silent (a sleeping laptop) is noticed after about
+   `MOLT_NODE_TICK` seconds (20 by default; Erlang's own default is 60). Nodes
+   do not reconnect on their own. Body, to do: retry the peer list.
+
+Two things follow from how distribution works. A function that exists on only
+one node cannot be run on another, so calls between nodes should name a
+module and function both sides have, and a promotion has to reach a node
+before others call its new functions. And until a silent peer is noticed,
+calls to it wait for their timeout rather than failing at once.
 
 ## The change protocol
 
@@ -410,6 +478,16 @@ recording the reason next to each addition.
 
 Of the sandbox and gateway:
 
+- **The cluster is the kernel's half only.** Nodes can be joined and can call
+  each other, but nothing in the body uses that yet: logs have no home node,
+  promotions stay on the node that made them, and nothing reconnects a peer.
+- **The link has been run on one machine only**, with TCP on the loopback
+  standing in for the network between machines. It has not been run between
+  real machines, across Erlang versions, or with a laptop asleep for hours.
+- **The link's inside half needs loopback addresses beyond 127.0.0.1.** Linux
+  has them. With `MOLT_SANDBOX=off` on macOS they must be added by hand, and
+  there the node also has a network of its own, so the peer list is not
+  enforced. A cluster is only as closed as its sandboxes.
 - **The request policy is a list of what is known to be safe, not a proof.**
   It reflects the two providers' APIs as read in December 2026. A provider
   could give an already-allowed field a new meaning that reaches outside, and
@@ -475,6 +553,9 @@ Of the body:
 4. Taint enforcement beyond the simple gate: sandboxed eval for tainted loops,
    and the rules for crossing back.
 5. External sources such as Slack. Only after step 4.
+6. A cluster of nodes. The kernel's half (the link) is done. The body's half
+   (a home node for each log, promotions that reach every node, reconnecting)
+   is to do.
 
 Questions the running system will answer better than more design: how big the
 kernel really needs to be, how often promotions conflict, and how annoying the
