@@ -8,8 +8,8 @@
 #   - no network at all. The only ways across the boundary are two socket
 #     files: the gateway's (for model calls) and the console's.
 #   - no view of other processes, so nothing outside can be signalled or read.
-#   - the checkout is writable, except kernel/, mix.exs, mix.lock and deps/,
-#     which are read-only. That makes the kernel boundary real, not a convention.
+#   - the checkout is writable, except kernel/, mix.exs, mix.lock, deps/ and
+#     .github/, which are read-only. That makes the kernel boundary real, not a convention.
 #   - no home directory and no gateway state, so no keys or other secrets.
 #     Only system directories and the toolchain are visible, read-only.
 #   - a clean environment: only PATH, the locale and MOLT_* settings get in.
@@ -72,7 +72,14 @@ shown() { case "$1" in /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib* |
 for tool in erl elixir mix git; do
   path="$(command -v "$tool")" || { echo "sandbox: $tool is not on PATH" >&2; exit 1; }
   real="$(readlink -f "$path")"
-  for dir in "$(dirname "$path")" "$(dirname "$(dirname "$real")")"; do
+  # The directory it is on PATH in, the installation that holds that (an Erlang
+  # installation's bin/ is a script that needs the lib/ and erts-*/ next to it),
+  # and the same for wherever a symlink leads.
+  for dir in "$(dirname "$path")" "$(dirname "$(dirname "$path")")" "$(dirname "$(dirname "$real")")"; do
+    # A running Erlang VM puts its own erts-*/bin first on the PATH it hands to
+    # child processes, so erl can be found there. That erl still needs the
+    # installation the erts-* directory sits in.
+    case "$(basename "$dir")" in erts-*) dir="$(dirname "$dir")" ;; esac
     shown "$dir" || args+=(--ro-bind "$dir" "$dir")
   done
 done
@@ -85,7 +92,7 @@ done
 # The checkout: writable, with the kernel read-only on top.
 args+=(--bind "$ROOT" "$ROOT")
 case "$MOLT_DATA/" in "$ROOT"/*) ;; *) args+=(--bind "$MOLT_DATA" "$MOLT_DATA") ;; esac
-for item in kernel mix.exs mix.lock deps; do
+for item in kernel mix.exs mix.lock deps .github; do
   [ -e "$ROOT/$item" ] && args+=(--ro-bind "$ROOT/$item" "$ROOT/$item")
 done
 

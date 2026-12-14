@@ -1,0 +1,297 @@
+# Continuous integration: every pull request and every push to main.
+#
+# The workflow uses no secrets and needs no model API key: every suite that talks
+# to a "model" uses the scripted fake backend or a stand-in for the API on
+# 127.0.0.1. Nothing here refers to `secrets.*`, and nothing sets a key.
+#
+# Locally the same things are (see "Continuous integration" in README.md):
+#   mix compile --warnings-as-errors && mix test && mix test --exclude kernel
+#   mix test --only sandbox | acceptance | cluster
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Nothing but reading the repository. (A job that needs more must ask for it itself.)
+permissions:
+  contents: read
+
+# A new run on a branch (or pull request) cancels the older one still going.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # "bash" (not the default "bash -e") also turns on pipefail, so `mix test | tee` fails when mix test does.
+    shell: bash
+
+env:
+  # The versions every suite passes on. Pinned exactly: setup-beam is told to take them literally.
+  OTP_VERSION: "25.3.2.8"
+  ELIXIR_VERSION: "1.18.4"
+
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The token is not left in .git/config, where a later step or an artifact could find it.
+          persist-credentials: false
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          version-type: strict
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-${{ hashFiles('mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-
+
+      - name: Git identity (for the tests that commit)
+        run: |
+          git config --global user.name "molt-ci"
+          git config --global user.email "molt-ci@localhost"
+          mkdir -p "$RUNNER_TEMP/ci-out"
+
+      - name: Compile, warnings are errors
+        run: mix compile --warnings-as-errors
+
+      - name: Test (everything not excluded by default, including the gateway's own tests tagged :kernel)
+        run: mix test 2>&1 | tee "$RUNNER_TEMP/ci-out/unit-all.txt"
+
+      - name: Test as a promotion runs it (--exclude kernel), timed
+        run: |
+          # `time` is a bash keyword: it reports even when the tests fail.
+          { time mix test --exclude kernel; } 2>&1 | tee "$RUNNER_TEMP/ci-out/unit-promotion.txt"
+
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-output
+          # Only the text the test runs printed. No environment, no files from the checkout.
+          path: ${{ runner.temp }}/ci-out/*.txt
+          retention-days: 5
+          if-no-files-found: ignore
+
+  sandbox:
+    name: sandbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          version-type: strict
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-${{ hashFiles('mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-
+
+      - name: Install bubblewrap and allow unprivileged user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; bwrap needs one.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Scratch space and home directory (see the comment in the workflow)
+        run: |
+          # The sandbox test makes a scratch checkout under $TMPDIR and asserts that the *real home directory* is not
+          # visible inside the sandbox. With the toolchain installed under /home/runner, bwrap has to create the parent
+          # directories of the toolchain inside, so /home/runner would exist there and the test would fail for a reason
+          # that is about this runner, not the sandbox. The test also expects /home to exist exactly when its scratch
+          # checkout is under /home. So: scratch space under /home (where the toolchain's parents are anyway), and a
+          # home directory that is neither under /home nor in /tmp (the sandbox's /tmp is empty). No test is changed.
+          case "$HOME" in
+            /home/*) ;;
+            *) echo "::error::HOME is $HOME, expected it under /home; see this step's comment"; exit 1 ;;
+          esac
+          scratch="$HOME/molt-tmp"
+          mkdir -p "$scratch" /tmp/molt-ci-home "$RUNNER_TEMP/ci-out"
+          {
+            echo "MOLT_CI_TMP=$scratch"
+            echo "TMPDIR=$scratch"
+            echo "HOME=/tmp/molt-ci-home"
+          } >> "$GITHUB_ENV"
+
+      - name: Git identity (for the tests that commit)
+        run: |
+          git config --global user.name "molt-ci"
+          git config --global user.email "molt-ci@localhost"
+
+      - name: The sandbox works on this runner (not root, user namespaces allowed)
+        run: |
+          test "$(id -u)" != 0
+          kernel/sandbox.sh sh -c 'echo "inside the sandbox as uid $(id -u)"'
+          # The toolchain must work in there too, or the node never comes up and the test only says so after minutes.
+          kernel/sandbox.sh elixir -e 'IO.puts("elixir #{System.version()} on OTP #{System.otp_release()} works inside the sandbox")'
+          kernel/sandbox.sh sh -c 'cd "$0" && mix help >/dev/null && echo "mix works inside the sandbox"' "$PWD"
+
+      - name: Test --only sandbox
+        run: mix test --only sandbox 2>&1 | tee "$RUNNER_TEMP/ci-out/sandbox.txt"
+
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-output
+          # The sandbox test removes its scratch directory (logs included) when it ends, so only the output is here.
+          path: ${{ runner.temp }}/ci-out/*.txt
+          retention-days: 5
+          if-no-files-found: ignore
+
+  acceptance:
+    name: acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          version-type: strict
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-${{ hashFiles('mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-
+
+      - name: Git identity (for the tests that commit)
+        run: |
+          git config --global user.name "molt-ci"
+          git config --global user.email "molt-ci@localhost"
+          mkdir -p "$RUNNER_TEMP/ci-out"
+
+      # No bubblewrap here: the acceptance test runs the node with MOLT_SANDBOX=off.
+      - name: Test --only acceptance
+        run: mix test --only acceptance 2>&1 | tee "$RUNNER_TEMP/ci-out/acceptance.txt"
+
+      - name: Upload test output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-output
+          # The scratch node's own logs are removed by the test when it ends; its failure message carries what matters.
+          path: ${{ runner.temp }}/ci-out/*.txt
+          retention-days: 5
+          if-no-files-found: ignore
+
+  cluster:
+    name: cluster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          version-type: strict
+
+      - name: Cache _build
+        uses: actions/cache@v4
+        with:
+          path: _build
+          key: mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-${{ hashFiles('mix.exs', 'mix.lock') }}
+          restore-keys: |
+            mix-${{ runner.os }}-otp${{ steps.beam.outputs.otp-version }}-ex${{ steps.beam.outputs.elixir-version }}-${{ github.job }}-
+
+      - name: Install bubblewrap and allow unprivileged user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Scratch space and home directory
+        run: |
+          # Same layout as in the sandbox job (see the comment there). The scratch path is also kept short: the nodes'
+          # unix sockets live under it and a socket path may not be longer than about 100 characters.
+          case "$HOME" in
+            /home/*) ;;
+            *) echo "::error::HOME is $HOME, expected it under /home"; exit 1 ;;
+          esac
+          scratch="$HOME/molt-tmp"
+          mkdir -p "$scratch" /tmp/molt-ci-home "$RUNNER_TEMP/ci-out"
+          {
+            echo "MOLT_CI_TMP=$scratch"
+            echo "TMPDIR=$scratch"
+            echo "HOME=/tmp/molt-ci-home"
+          } >> "$GITHUB_ENV"
+
+      - name: Git identity (for the tests that commit)
+        run: |
+          git config --global user.name "molt-ci"
+          git config --global user.email "molt-ci@localhost"
+
+      - name: The sandbox works on this runner, and 127.0.0.2 is local
+        run: |
+          test "$(id -u)" != 0
+          kernel/sandbox.sh sh -c 'echo "inside the sandbox as uid $(id -u)"'
+          # The toolchain must work in there too, or the node never comes up and the test only says so after minutes.
+          kernel/sandbox.sh elixir -e 'IO.puts("elixir #{System.version()} on OTP #{System.otp_release()} works inside the sandbox")'
+          kernel/sandbox.sh sh -c 'cd "$0" && mix help >/dev/null && echo "mix works inside the sandbox"' "$PWD"
+          # The nodes reach each other as 127.0.0.2, 127.0.0.3 on their own loopback (kernel/node.sh).
+          ip -4 addr show dev lo
+
+      - name: Test --only cluster
+        env:
+          # Leave the nodes' directories behind when the test ends, so the upload step can pick their logs up.
+          MOLT_TEST_KEEP: "1"
+        run: mix test --only cluster 2>&1 | tee "$RUNNER_TEMP/ci-out/cluster.txt"
+
+      - name: Upload test output and the nodes' logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cluster-output
+          # An allow-list of log files, nothing else from the kept directories. Not listed on purpose: state/cookie (the
+          # nodes' shared secret, here a constant from the test), state/anthropic_key, the checkouts and anything under
+          # data/home. The two exclusions below are a second guard in case a pattern ever matches one of them.
+          # There is no real secret in this workflow at all (it never refers to `secrets.*` and sets no key), so there
+          # is nothing that could be in a log; the allow-list keeps it so if the tests change.
+          path: |
+            ${{ runner.temp }}/ci-out/*.txt
+            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/run.log
+            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/state/*.log
+            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/checkout/data/*.log
+            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/checkout/data/link/*.log
+            ${{ env.MOLT_CI_TMP }}/molt-cluster-*/*/checkout/data/logs/*.jsonl
+            !**/cookie
+            !**/*key*
+          retention-days: 5
+          if-no-files-found: ignore

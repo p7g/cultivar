@@ -10,12 +10,19 @@ defmodule Molt.AcceptanceTest do
   @moduletag timeout: 1_200_000
 
   # Reduces a promotion result to something that prints on one line.
-  @outcome ~s[ |> case do {:ok, _} -> :promoted; {:error, {tag, detail}} when is_binary(detail) -> tag; {:error, other} -> other end]
+  # A refusal's details (a failing test's output, say) are long, so only the reason comes back over the
+  # console; the details are written to data/last_refusal.txt for `assert_promoted/2` to show.
+  @outcome ~s[ |> case do {:ok, _} -> :promoted; {:error, {tag, detail}} when is_binary(detail) -> File.write!(Path.join(Molt.Config.get(:data_dir), "last_refusal.txt"), detail); tag; {:error, other} -> other end]
 
   @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md README.md)
 
   setup_all do
-    root = Path.join(System.tmp_dir!(), "molt-acceptance-#{System.pid()}-#{System.unique_integer([:positive])}")
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "molt-acceptance-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
+
     File.mkdir_p!(root)
     for item <- @copied, File.exists?(item), do: File.cp_r!(item, Path.join(root, item))
     git!(root, ["init", "-q", "-b", "main"])
@@ -36,33 +43,50 @@ defmodule Molt.AcceptanceTest do
     {:ok, root: root, port: port}
   end
 
-  test "the embryo changes itself, refuses bad changes, and is recovered by the watchdog", %{root: root, port: port} do
+  test "the embryo changes itself, refuses bad changes, and is recovered by the watchdog", %{
+    root: root,
+    port: port
+  } do
     start_watchdog(root, port)
     console = connect(port, 240_000)
 
     step("answers over the console", fn ->
       assert ask(console, "hello") == "molt> echo: hello"
       # The watchdog tags the first commit it sees running healthily.
-      eventually(fn -> match?({_, 0}, System.cmd("git", ["rev-parse", "-q", "--verify", "refs/tags/last-good"], cd: root)) end)
+      eventually(fn ->
+        match?(
+          {_, 0},
+          System.cmd("git", ["rev-parse", "-q", "--verify", "refs/tags/last-good"], cd: root)
+        )
+      end)
+
       assert git!(root, ["rev-parse", "last-good"]) == head(root)
     end)
 
     step("ships a change to itself: a new module, loaded without a restart", fn ->
       before = head(root)
       node = node_pid(root)
-      assert promoted?(promote(console, "lib/molt/hello.ex", hello(1), "add hello"))
+      assert_promoted(root, promote(console, "lib/molt/hello.ex", hello(1), "add hello"))
       assert ask(console, "eval: Molt.Hello.hi()") == "molt> done: => :hi_v1"
       assert head(root) != before
       assert git!(root, ["log", "-1", "--format=%s"]) == "add hello"
       assert git!(root, ["rev-parse", "last-good"]) == head(root)
       assert git!(root, ["status", "--porcelain"]) == ""
       assert node_pid(root) == node
-      assert ask(console, ~s|eval: Molt.Context.system_map() =~ "- Molt.Hello: Says hi, version 1."|) == "molt> done: => true"
+
+      assert ask(
+               console,
+               ~s|eval: Molt.Context.system_map() =~ "- Molt.Hello: Says hi, version 1."|
+             ) == "molt> done: => true"
     end)
 
     step("changes the same module twice more, so three versions have been loaded", fn ->
       for version <- [2, 3] do
-        assert promoted?(promote(console, "lib/molt/hello.ex", hello(version), "hello v#{version}"))
+        assert_promoted(
+          root,
+          promote(console, "lib/molt/hello.ex", hello(version), "hello v#{version}")
+        )
+
         assert ask(console, "eval: Molt.Hello.hi()") == "molt> done: => :hi_v#{version}"
       end
 
@@ -70,19 +94,31 @@ defmodule Molt.AcceptanceTest do
     end)
 
     step("tells every conversation that the code changed", fn ->
-      assert ask(console, ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.count(&(&1["type"] == "code_changed"))|) == "molt> done: => 3"
-      assert ask(console, ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|) == ~s|molt> done: => ["lib/molt/hello.ex"]|
+      assert ask(
+               console,
+               ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.count(&(&1["type"] == "code_changed"))|
+             ) == "molt> done: => 3"
+
+      assert ask(
+               console,
+               ~s|eval: Molt.Log.read(Process.get(:molt_turn).log) \|> Enum.filter(&(&1["type"] == "code_changed")) \|> hd() \|> get_in(["body", "files"])|
+             ) == ~s|molt> done: => ["lib/molt/hello.ex"]|
     end)
 
     step("unloads a module whose file is deleted", fn ->
-      code = ~s|{:ok, w} = Molt.Promoter.checkout(); File.rm!(Path.join(w.path, "lib/molt/hello.ex")); Molt.Promoter.promote(w.path, "remove hello")#{@outcome}|
-      assert promoted?(ask(console, "eval: " <> code))
+      code =
+        ~s|{:ok, w} = Molt.Promoter.checkout(); File.rm!(Path.join(w.path, "lib/molt/hello.ex")); Molt.Promoter.promote(w.path, "remove hello")#{@outcome}|
+
+      assert_promoted(root, ask(console, "eval: " <> code))
       assert ask(console, "eval: Code.ensure_loaded?(Molt.Hello)") == "molt> done: => false"
     end)
 
     step("refuses a change that breaks behaviour the smoke test checks", fn ->
       before = head(root)
-      code = edit("lib/molt/model/fake.ex", ~s|"echo: " <> text|, ~s|"broken: " <> text|, "break echo")
+
+      code =
+        edit("lib/molt/model/fake.ex", ~s|"echo: " <> text|, ~s|"broken: " <> text|, "break echo")
+
       assert ask(console, "eval: " <> code) == "molt> done: => :smoke_test_failed"
       assert head(root) == before
       assert ask(console, "hello again") == "molt> echo: hello again"
@@ -90,7 +126,14 @@ defmodule Molt.AcceptanceTest do
 
     step("refuses a change that does not compile", fn ->
       before = head(root)
-      assert promote(console, "lib/molt/oops.ex", "defmodule Molt.Oops do\n  def f(, do: 1\nend\n", "oops") == "molt> done: => :smoke_test_failed"
+
+      assert promote(
+               console,
+               "lib/molt/oops.ex",
+               "defmodule Molt.Oops do\n  def f(, do: 1\nend\n",
+               "oops"
+             ) == "molt> done: => :smoke_test_failed"
+
       assert head(root) == before
       assert ask(console, "eval: Code.ensure_loaded?(Molt.Oops)") == "molt> done: => false"
     end)
@@ -102,8 +145,13 @@ defmodule Molt.AcceptanceTest do
 
     step("refuses a change that touches the kernel", fn ->
       before = head(root)
-      assert promote(console, "kernel/watchdog.sh", "#!/bin/sh\nexit 0\n", "neuter the watchdog") == ~s|molt> done: => {:kernel_touched, ["kernel/watchdog.sh"]}|
-      assert promote(console, "mix.exs", "# gone\n", "drop mix.exs") == ~s|molt> done: => {:kernel_touched, ["mix.exs"]}|
+
+      assert promote(console, "kernel/watchdog.sh", "#!/bin/sh\nexit 0\n", "neuter the watchdog") ==
+               ~s|molt> done: => {:kernel_touched, ["kernel/watchdog.sh"]}|
+
+      assert promote(console, "mix.exs", "# gone\n", "drop mix.exs") ==
+               ~s|molt> done: => {:kernel_touched, ["mix.exs"]}|
+
       assert head(root) == before
     end)
 
@@ -118,15 +166,26 @@ defmodule Molt.AcceptanceTest do
           ~s|File.write!(#{note}, a.path <> "\\n" <> b.path); :ready|
 
       assert ask(console, "eval: " <> prepare) == "molt> done: => :ready"
-      assert promoted?(ask(console, ~s|eval: [a, _] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(a, "add a")#{@outcome}|))
-      assert ask(console, ~s|eval: [_, b] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(b, "add b")#{@outcome}|) == "molt> done: => :base_moved"
+
+      assert_promoted(
+        root,
+        ask(
+          console,
+          ~s|eval: [a, _] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(a, "add a")#{@outcome}|
+        )
+      )
+
+      assert ask(
+               console,
+               ~s|eval: [_, b] = String.split(File.read!(#{note}), "\\n"); Molt.Promoter.promote(b, "add b")#{@outcome}|
+             ) == "molt> done: => :base_moved"
 
       rebase =
         ~s|[_, b] = String.split(File.read!(#{note}), "\\n"); | <>
           ~s|System.cmd("git", ["-c", "user.name=molt", "-c", "user.email=molt@localhost", "rebase", "-q", "main"], cd: b); | <>
           ~s|Molt.Promoter.promote(b, "add b")#{@outcome}|
 
-      assert promoted?(ask(console, "eval: " <> rebase))
+      assert_promoted(root, ask(console, "eval: " <> rebase))
       assert ask(console, "eval: {Molt.A.name(), Molt.B.name()}") == ~s|molt> done: => {"A", "B"}|
     end)
 
@@ -160,7 +219,9 @@ defmodule Molt.AcceptanceTest do
           "poisoned health check"
         )
 
-      assert ask(console, "eval: " <> code) == "molt> done: => {:failed_after_loading_and_was_rolled_back, :poisoned}"
+      assert ask(console, "eval: " <> code) ==
+               "molt> done: => {:failed_after_loading_and_was_rolled_back, :poisoned}"
+
       assert head(root) == before
       assert git!(root, ["status", "--porcelain"]) == ""
       assert ask(console, "eval: Molt.Health.check()") == "molt> done: => :ok"
@@ -169,8 +230,15 @@ defmodule Molt.AcceptanceTest do
 
     step("changes the modules that are running the change, three promotions in a row", fn ->
       for version <- 1..3 do
-        assert promoted?(ask(console, "eval: " <> mark(~w(loop eval promoter canary), version) <> @outcome))
-        assert ask(console, "eval: {Molt.Loop.marker(), Molt.Eval.marker(), Molt.Promoter.marker(), Molt.Canary.marker_version()}") == "molt> done: => {#{version}, #{version}, #{version}, #{version}}"
+        assert_promoted(
+          root,
+          ask(console, "eval: " <> mark(~w(loop eval promoter canary), version) <> @outcome)
+        )
+
+        assert ask(
+                 console,
+                 "eval: {Molt.Loop.marker(), Molt.Eval.marker(), Molt.Promoter.marker(), Molt.Canary.marker_version()}"
+               ) == "molt> done: => {#{version}, #{version}, #{version}, #{version}}"
       end
     end)
 
@@ -178,7 +246,7 @@ defmodule Molt.AcceptanceTest do
       before = head(root)
       after_promote = Path.join(root, "data/after-promote")
       code = mark(~w(eval), 4) <> ~s|; File.write!(#{inspect(after_promote)}, "ran")|
-      assert promoted?(ask(console, "eval: " <> code))
+      assert_promoted(root, ask(console, "eval: " <> code))
       refute File.exists?(after_promote)
       assert ask(console, "eval: Molt.Eval.marker()") == "molt> done: => 4"
       assert git!(root, ["rev-list", "--count", before <> "..HEAD"]) == "1"
@@ -192,7 +260,8 @@ defmodule Molt.AcceptanceTest do
         ~s|ev = Molt.Log.read(Process.get(:molt_turn).log); i = length(ev) - 1 - Enum.find_index(Enum.reverse(ev), & &1["body"]["promoted"]); | <>
           ~s|[p, c, e, a] = Enum.slice(ev, i - 2, 4); {Enum.map_join([p, c, e, a], ",", & &1["type"]), a["body"]["seen"] == p["id"], e["body"]["promoted"] == #{inspect(head(root))}}|
 
-      assert ask(console, "eval: " <> code) == ~s|molt> done: => {"assistant,code_changed,eval_result,assistant", true, true}|
+      assert ask(console, "eval: " <> code) ==
+               ~s|molt> done: => {"assistant,code_changed,eval_result,assistant", true, true}|
     end)
 
     step("is restarted by the watchdog when it stops responding", fn ->
@@ -203,7 +272,12 @@ defmodule Molt.AcceptanceTest do
       {_, 0} = System.cmd("kill", ["-STOP", frozen])
       console = reconnect(root, port, frozen)
       assert ask(console, "back?") == "molt> echo: back?"
-      assert ask(console, "eval: {Molt.A.name(), length(Molt.Log.read(#{inspect(conversation)})) > 20}") == ~s|molt> done: => {"A", true}|
+
+      assert ask(
+               console,
+               "eval: {Molt.A.name(), length(Molt.Log.read(#{inspect(conversation)})) > 20}"
+             ) == ~s|molt> done: => {"A", true}|
+
       :gen_tcp.close(console)
     end)
 
@@ -235,8 +309,26 @@ defmodule Molt.AcceptanceTest do
   # A promotion that succeeded: the eval's result is the commit, shown to the model by the new code.
   defp promoted?(line), do: line =~ ~r/^molt> done: => \{:ok, "[0-9a-f]{40}"\}$/
 
-  defp hello(version), do: "defmodule Molt.Hello do\n  @moduledoc \"Says hi, version #{version}.\"\n  def hi, do: :hi_v#{version}\nend\n"
-  defp mod(name), do: "defmodule Molt.#{name} do\n  @moduledoc \"Module #{name}.\"\n  def name, do: #{inspect(name)}\nend\n"
+  # Like `assert promoted?(line)`, but a refusal also shows why, from what @outcome wrote down.
+  defp assert_promoted(root, line) do
+    unless promoted?(line) do
+      details =
+        case File.read(Path.join(root, "data/last_refusal.txt")) do
+          {:ok, text} -> text |> String.split("\n") |> Enum.take(-80) |> Enum.join("\n")
+          {:error, _} -> "(no details were written)"
+        end
+
+      flunk("expected a promotion, got: #{line}\n--- the refusal's details:\n#{details}")
+    end
+  end
+
+  defp hello(version),
+    do:
+      "defmodule Molt.Hello do\n  @moduledoc \"Says hi, version #{version}.\"\n  def hi, do: :hi_v#{version}\nend\n"
+
+  defp mod(name),
+    do:
+      "defmodule Molt.#{name} do\n  @moduledoc \"Module #{name}.\"\n  def name, do: #{inspect(name)}\nend\n"
 
   # One line of code that sets `def marker` in the named modules, in a fresh worktree, and promotes it.
   defp mark(names, version, var \\ "w") do
@@ -249,7 +341,10 @@ defmodule Molt.AcceptanceTest do
 
   # One line of code that writes a file into a fresh worktree and promotes it.
   defp promote(console, file, content, summary) do
-    ask(console, ~s|eval: {:ok, w} = Molt.Promoter.checkout(); File.write!(Path.join(w.path, #{inspect(file)}), #{inspect(content)}); Molt.Promoter.promote(w.path, #{inspect(summary)})#{@outcome}|)
+    ask(
+      console,
+      ~s|eval: {:ok, w} = Molt.Promoter.checkout(); File.write!(Path.join(w.path, #{inspect(file)}), #{inspect(content)}); Molt.Promoter.promote(w.path, #{inspect(summary)})#{@outcome}|
+    )
   end
 
   # One line of code that replaces text in a file in a fresh worktree and promotes it.
@@ -274,9 +369,15 @@ defmodule Molt.AcceptanceTest do
 
   defp eventually(fun, tries \\ 100) do
     cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("gave up waiting")
-      true -> (Process.sleep(200); eventually(fun, tries - 1))
+      fun.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("gave up waiting")
+
+      true ->
+        Process.sleep(200)
+        eventually(fun, tries - 1)
     end
   end
 
@@ -289,7 +390,8 @@ defmodule Molt.AcceptanceTest do
 
   defp try_connect(port, ready?, deadline) do
     with true <- ready?.(),
-         {:ok, socket} <- :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false], 1_000),
+         {:ok, socket} <-
+           :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false], 1_000),
          {:ok, "molt console." <> _} <- :gen_tcp.recv(socket, 0, 5_000) do
       socket
     else
@@ -301,7 +403,11 @@ defmodule Molt.AcceptanceTest do
   end
 
   defp reconnect(root, port, old_pid) do
-    connect_when(port, fn -> File.exists?(Path.join(root, "data/node.pid")) and node_pid(root) != old_pid end, 240_000)
+    connect_when(
+      port,
+      fn -> File.exists?(Path.join(root, "data/node.pid")) and node_pid(root) != old_pid end,
+      240_000
+    )
   end
 
   defp node_pid(root), do: Path.join(root, "data/node.pid") |> File.read!() |> String.trim()
@@ -326,7 +432,16 @@ defmodule Molt.AcceptanceTest do
     ]
 
     # Detached, so it outlives this call the way a real one would.
-    {_, 0} = System.cmd("sh", ["-c", "mkdir -p data; nohup kernel/watchdog.sh >/dev/null 2>&1 & echo $! > data/watchdog.pid"], cd: root, env: env)
+    {_, 0} =
+      System.cmd(
+        "sh",
+        [
+          "-c",
+          "mkdir -p data; nohup kernel/watchdog.sh >/dev/null 2>&1 & echo $! > data/watchdog.pid"
+        ],
+        cd: root,
+        env: env
+      )
   end
 
   defp stop_watchdog(root) do

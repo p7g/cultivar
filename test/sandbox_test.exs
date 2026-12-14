@@ -318,10 +318,34 @@ defmodule Molt.SandboxTest do
       socket
     else
       _ ->
-        if System.monotonic_time(:millisecond) > deadline, do: flunk("the node never came up")
+        if System.monotonic_time(:millisecond) > deadline,
+          do: flunk("the node never came up\n" <> startup_logs(path))
+
         Process.sleep(500)
         try_connect(path, deadline)
     end
+  end
+
+  # What the system wrote while starting, for a failure message: the launcher's
+  # output and the node's own log. Both live next to the console's socket.
+  defp startup_logs(console_path) do
+    data = Path.dirname(console_path)
+    base = data |> Path.dirname() |> Path.dirname()
+
+    for file <- [
+          Path.join(base, "run.log"),
+          Path.join(data, "node.log"),
+          Path.join(base, "state/gateway.log")
+        ] do
+      tail =
+        case File.read(file) do
+          {:ok, text} -> text |> String.split("\n") |> Enum.take(-60) |> Enum.join("\n")
+          {:error, reason} -> "(#{inspect(reason)})"
+        end
+
+      "--- #{file}\n#{tail}"
+    end
+    |> Enum.join("\n")
   end
 
   defp wait_for(fun, tries) do

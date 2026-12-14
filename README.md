@@ -130,7 +130,7 @@ from one node to the rest.
 | --- | --- | --- |
 | `~/.molt/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
-| `kernel/`, `mix.exs` | gateway, sandbox, watchdog, smoke test, invariants | you; read-only to the node |
+| `kernel/`, `mix.exs`, `.github/` | gateway, sandbox, watchdog, smoke test, invariants, CI | you; read-only to the node |
 | everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
 
 **The live checkout belongs to the node, including its git history.** Don't run
@@ -216,6 +216,42 @@ recovered after a freeze and after a bad commit. The sandbox run starts
 everything through `kernel/run.sh` and then, from inside the node, tries to
 read the key, reach the network, change the kernel, regain privileges and see
 outside processes.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`
+(a newer run on the same branch cancels the older one), on `ubuntu-24.04` with
+OTP 25.3.2.8 and Elixir 1.18.4, with read-only `contents` permission, no secrets
+and no model API key: every suite uses the fake backend or a stand-in for the API.
+Four jobs run in parallel:
+
+| job | what it runs | about |
+| --- | --- | --- |
+| `unit` | `mix compile --warnings-as-errors`, `mix test`, then `mix test --exclude kernel` (what a promotion runs), timed | 1 minute |
+| `sandbox` | `mix test --only sandbox` | a few minutes |
+| `acceptance` | `mix test --only acceptance` | 11 minutes |
+| `cluster` | `mix test --only cluster` | 7 minutes |
+
+The same thing locally, from the checkout:
+
+```sh
+mix compile --warnings-as-errors && mix test && time mix test --exclude kernel
+mix test --only sandbox       # needs bubblewrap (bwrap) and, on Ubuntu 24.04+,
+mix test --only cluster       #   sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+mix test --only acceptance    # no sandbox needed
+```
+
+The sandbox and cluster jobs install `bubblewrap`, allow unprivileged user
+namespaces and do not run as root. They also point `TMPDIR` at a directory under
+`/home` and `HOME` at `/tmp/molt-ci-home`: the sandbox test asserts that the real
+home directory does not exist inside the sandbox, but a toolchain installed under
+`/home/runner` makes bwrap create that directory there (empty), so the test would
+fail for a reason that is about the runner. When a job fails, the test output is
+uploaded as an artifact for five days; the cluster job also uploads the log files
+of its nodes (`MOLT_TEST_KEEP=1`), chosen by an allow-list of `*.log` and
+`*.jsonl` paths that leaves out `cookie` and key files. The sandbox and
+acceptance tests delete their scratch directories when they end, so only their
+test output is kept.
 
 ## Layout
 
