@@ -258,7 +258,7 @@ defmodule Molt.Cluster do
       # Peers connected before this process started (their node came up first) give no nodeup: compare with them now.
       send(self(), :first_sync)
       Process.send_after(self(), :sync, Molt.Config.get(:cluster_sync_ms))
-      {:ok, %{connecting: false, syncing: %{}, retries: %{}, backoff: %{}}}
+      {:ok, %{connecting: false, syncing: %{}, retries: %{}, timers: %{}, backoff: %{}}}
     else
       :ignore
     end
@@ -289,7 +289,11 @@ defmodule Molt.Cluster do
   # How often and how soon each is tried again is in `settle/3`.
   def handle_info({:sync_done, peer, result}, state), do: {:noreply, settle(state, peer, result)}
 
-  def handle_info({:resync, peer}, state), do: {:noreply, sync(state, Enum.filter([peer], &(&1 in connected())))}
+  # `timers` holds the one pending `{:resync, peer}` timer per peer, until the message is handled here.
+  def handle_info({:resync, peer}, state) do
+    state = %{state | timers: Map.delete(state.timers, peer)}
+    {:noreply, sync(state, Enum.filter([peer], &(&1 in connected())))}
+  end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     {:noreply, %{state | syncing: Map.reject(state.syncing, fn {_peer, r} -> r == ref end)}}
@@ -335,24 +339,42 @@ defmodule Molt.Cluster do
             end
 
           next_at = System.monotonic_time(:millisecond) + backoff_ms(n, Molt.Config.get(:cluster_sync_ms))
-          %{state | backoff: Map.put(state.backoff, peer, {commit, n, next_at}), retries: Map.delete(state.retries, peer)}
+          %{state | backoff: Map.put(state.backoff, peer, {commit, n, next_at}), retries: Map.delete(state.retries, peer)} |> cancel_timers([peer])
         end
 
       :backing_off ->
         state
 
       _ ->
-        %{state | retries: Map.delete(state.retries, peer)}
+        %{state | retries: Map.delete(state.retries, peer)} |> cancel_timers([peer])
     end
   end
 
   defp retry_soon(state, peer) do
+    # One timer per peer: a pending one is replaced, not added to (they used to pile up, and a late one fired after a
+    # comparison had succeeded).
+    state = cancel_timers(state, [peer])
     n = Map.get(state.retries, peer, 0)
-    Process.send_after(self(), {:resync, peer}, resync_ms(n, Molt.Config.get(:cluster_retry_ms), Molt.Config.get(:cluster_sync_ms)))
-    %{state | retries: Map.put(state.retries, peer, n + 1)}
+    ref = Process.send_after(self(), {:resync, peer}, resync_ms(n, Molt.Config.get(:cluster_retry_ms), Molt.Config.get(:cluster_sync_ms)))
+    %{state | retries: Map.put(state.retries, peer, n + 1), timers: Map.put(state.timers, peer, ref)}
   end
 
-  defp forget(state, peers), do: %{state | retries: Map.drop(state.retries, peers), backoff: Map.drop(state.backoff, peers)}
+  defp forget(state, peers), do: %{state | retries: Map.drop(state.retries, peers), backoff: Map.drop(state.backoff, peers)} |> cancel_timers(peers)
+
+  # Cancels the pending quick re-comparison timers of these peers. A message already sent is flushed from the mailbox.
+  defp cancel_timers(state, peers) do
+    for peer <- peers, ref = state.timers[peer] do
+      Process.cancel_timer(ref)
+
+      receive do
+        {:resync, ^peer} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+
+    %{state | timers: Map.drop(state.timers, peers)}
+  end
 
   # Compares commits with each peer in a task (a promotion may follow, so not here), one at a time per peer.
   defp sync(state, peers) do

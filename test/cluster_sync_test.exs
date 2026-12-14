@@ -74,8 +74,25 @@ defmodule Molt.ClusterSyncRig do
   def count_calls(n, {_m, _f, _a} = mfa), do: rpc(n, :erlang, :trace_pattern, [mfa, true, [:call_count]])
   def calls(n, mfa), do: rpc(n, :erlang, :trace_info, [mfa, :call_count]) |> elem(1)
 
-  # Waits until no comparison with a peer is running on the node (the connection's own sync has finished).
-  def settle(n), do: Peers.wait(fn -> rpc(n, :sys, :get_state, [Molt.Cluster]).syncing == %{} end, 30_000)
+  # Waits until the node's cluster process is idle: no comparison with a peer is running AND no quick re-comparison is
+  # pending (a comparison that could not be made leaves a `{:resync, peer}` timer, which backs off and can fire seconds
+  # later; the process keeps it in `timers` until it has handled the message).
+  def settle(n) do
+    Peers.wait(
+      fn ->
+        s = rpc(n, :sys, :get_state, [Molt.Cluster])
+        s.syncing == %{} and s.timers == %{}
+      end,
+      30_000
+    )
+  end
+
+  # Stops the node's cluster process from acting on its own (timers and messages queue up) while a test makes a commit
+  # and counts the offers that follow it, so that the test's own offer is the only one. `settle/1` alone cannot promise
+  # that: a connection's `nodeup` may not have reached the process yet. Messages that queued up are handled by `resume/1`;
+  # by then the commit has been offered, and a comparison that finds it taken or refused offers nothing.
+  def pause(n), do: (settle(n); :ok = rpc(n, :sys, :suspend, [Molt.Cluster]))
+  def resume(n), do: :ok = rpc(n, :sys, :resume, [Molt.Cluster])
 
   def catch_up_notes(n), do: Enum.filter(notes(n), &(&1["kind"] == "catch-up"))
 
@@ -155,6 +172,7 @@ defmodule Molt.ClusterSyncTest do
     %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair(fn _, _ -> :ok end, adopt_checks: {:fail, {:tests_failed, "1 test, 1 failure"}})
     wait_connected(a, names.b)
     before = commit(b)
+    pause(a)
     tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "break")
     assert commit(a) == tip
 
@@ -166,6 +184,7 @@ defmodule Molt.ClusterSyncTest do
     assert note["text"] =~ "tests_failed"
     assert commit(b) == before
     assert git(repos.b, ["rev-parse", "HEAD"]) == before
+    resume(a)
   end
 
   test "a refused commit is not offered again: not at a tick, not after a restart; an explicit push and a newer commit are" do
@@ -174,12 +193,14 @@ defmodule Molt.ClusterSyncTest do
     settle(a)
     receive_mfa = {Molt.Cluster.Sync, :receive_commit, 1}
     count_calls(b, receive_mfa)
+    pause(a)
     tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "break")
 
     # a promotion's offer writes its note in the promoting log (not the console): that also counts
     rpc(a, Molt.Cluster.Sync, :offer, [tip, "some-conversation", nil])
     Peers.wait(fn -> Enum.any?(rpc(a, Molt.Log, :read, ["some-conversation"]), &(&1["body"]["peer"] == names.b)) end, 60_000)
     assert calls(b, receive_mfa) == 1
+    resume(a)
 
     # the periodic comparison leaves it alone (`:sync` is what the timer sends), and so does a comparison on demand
     pid = rpc(a, Process, :whereis, [Molt.Cluster])
@@ -223,7 +244,7 @@ defmodule Molt.ClusterSyncTest do
   test "an outcome that can change by itself (not connected, a timeout) is offered again; a note is written when the outcome is new" do
     %{nodes: %{a: a, b: b}, repos: repos, names: names} = start_pair()
     wait_connected(a, names.b)
-    settle(a)
+    pause(a)
     tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "probe")
 
     for {outcome, ts} <- [{"not_connected", "2020-01-01T00:00:00Z"}, {"timeout", "2020-01-01T00:00:01Z"}] do
@@ -236,6 +257,33 @@ defmodule Molt.ClusterSyncTest do
     assert {:offered, ^tip, {:ok, :took}} = rpc(a, Molt.Cluster.Sync, :catch_up, [names.b])
     assert commit(b) == tip
     assert [%{"outcome" => "took", "commit" => ^tip}] = catch_up_notes(a)
+    resume(a)
+  end
+
+  test "a failed comparison keeps one retry timer per peer, and a later comparison that is made cancels it" do
+    # the long retry pause keeps the timer from firing during the test
+    %{nodes: %{a: a}, names: names} = start_pair(fn _, _ -> :ok end, cluster_retry_ms: 60_000)
+    wait_connected(a, names.b)
+    state = fn -> rpc(a, :sys, :get_state, [Molt.Cluster]) end
+    # the start-up comparison may have left a timer (b was starting): wait only for it to be over, not for the timer
+    Peers.wait(fn -> state.().syncing == %{} end, 30_000)
+    done = fn result -> rpc(a, Kernel, :send, [rpc(a, Process, :whereis, [Molt.Cluster]), {:sync_done, names.b, result}]) end
+    b_name = names.b
+
+    done.({:error, :timeout})
+    assert %{timers: %{^b_name => first}} = state.()
+    done.({:error, :timeout})
+    assert %{timers: %{^b_name => second} = timers} = state.()
+    # the second failure replaced the first timer instead of adding one
+    assert map_size(timers) == 1
+    assert rpc(a, :erlang, :read_timer, [first]) == false
+    assert is_integer(rpc(a, :erlang, :read_timer, [second]))
+
+    # a comparison that was made (here: nothing to offer) leaves no timer and no count
+    done.(:up_to_date)
+    assert %{retries: retries, timers: timers} = state.()
+    assert retries == %{} and timers == %{}
+    assert rpc(a, :erlang, :read_timer, [second]) == false
   end
 
   test "a peer on older code (without the sync functions) stays as it was, and the note says so" do
@@ -243,6 +291,8 @@ defmodule Molt.ClusterSyncTest do
       start_pair(fn _a, b -> File.rm!(Path.join(b, "_build/test/lib/molt/ebin/Elixir.Molt.Cluster.Sync.beam")) end)
 
     wait_connected(a, names.b)
+    # no settle here: b can never answer, so a keeps retrying and is never idle
+    :ok = rpc(a, :sys, :suspend, [Molt.Cluster])
     tip = commit_file(repos.a, "lib/molt/probe.ex", @probe, "probe")
     assert rpc(a, Molt.Cluster.Sync, :push, [names.b]) == {:error, :older_code}
     rpc(a, Molt.Cluster.Sync, :offer, [tip, "console", nil])
