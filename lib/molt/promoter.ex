@@ -383,8 +383,9 @@ defmodule Molt.Promoter do
     end
   end
 
+  # --no-renames: with rename detection a file moved out of kernel/ is listed only under its new name.
   defp kernel_untouched(root, head, tip) do
-    {:ok, names} = Molt.Sh.git(root, ["diff", "--name-only", head, tip])
+    {:ok, names} = Molt.Sh.git(root, ["diff", "--name-only", "--no-renames", head, tip])
     touched = for file <- String.split(names, "\n", trim: true), Enum.any?(@kernel, &String.starts_with?(file, &1)), do: file
 
     if touched == [], do: :ok, else: {:error, {:kernel_touched, touched}}
@@ -419,7 +420,7 @@ defmodule Molt.Promoter do
   end
 
   defp changed_files(root, head, tip) do
-    case Molt.Sh.git(root, ["diff", "--name-only", head, tip]) do
+    case Molt.Sh.git(root, ["diff", "--name-only", "--no-renames", head, tip]) do
       {:ok, names} -> String.split(names, "\n", trim: true)
       _ -> []
     end
