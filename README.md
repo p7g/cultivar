@@ -30,14 +30,37 @@ sandbox. In another terminal:
 nc -U data/console.sock
 ```
 
-Type a message. A message sent while a turn is running is seen by the next
-model call. Three commands:
+Every connection starts a **new conversation**. Its log (`data/logs/`) is created when you send
+the first message, and its id says when that was: `YYYYMMDD-HHMMSS-xxxx`, in UTC (for example
+`20260314-091502-k3fq`; the last four characters are random, so two started in the same second
+differ). The log from before this existed, `console`, is just one more conversation you can resume.
+A message sent while a turn is running is seen by the next model call. Commands:
 
 | Line | Effect |
 | --- | --- |
-| `/later <text>` | queue `<text>` as a follow-up: it is held until the current turn has completely finished, then delivered as an ordinary message (all follow-ups at once, oldest first). If nothing is running it is delivered at once. |
+| `/continue` | attach to the conversation most recently active (a promotion's `code_changed` note does not count as activity), and show the end of it: a header with its message count and last activity, then its last 8 events, each line starting `\| ` |
+| `/resume NAME` | attach to the conversation `NAME`: its id, or the start of one if only one matches |
+| `/logs` | list the console conversations, newest first: id, last active (UTC), number of messages, the start of the first message |
+| `/new` | detach and start afresh (the log is created at the next message) |
+| `/notices` | list the 20 most recent notices (below), and count them as seen |
+| `/nodes` | this node, its peers and their commits |
+
+| Line | Effect |
+| --- | --- |
+| `/later <text>` | (on the attached conversation) queue `<text>` as a follow-up: it is held until the current turn has completely finished, then delivered as an ordinary message (all follow-ups at once, oldest first). If nothing is running it is delivered at once. |
 | `/compact [focus]` | compact the context now: the older part of the conversation is replaced, in what the model sees, by a summary it writes (optionally with your `focus` text added to the instruction). Done at the next safe point (between steps of a turn, or at once when idle). The log keeps everything. If there is nothing worth cutting it says `[compaction skipped]` |
 | `/cancel` | stop the current turn, and discard the follow-ups queued before it |
+
+`/later`, `/compact` and `/cancel` act on the conversation the connection is attached to, and say so if there is
+none yet. Two connections may be attached to the same conversation: both see everything it says, and each sees
+the other's messages as `[console, another connection] text`. All of them have the source `console`, so they are
+trusted as before. Any other line, including an unknown `/command`, is a message.
+
+**Notices.** Notes for you that belong to no conversation go to the log `notices`: a cluster that has diverged,
+a peer that caught up, a turn that failed shortly after a promotion. Nothing in that log starts a model turn.
+A connection shows the notices not yet shown (the newest 20) as `[notice] ...` when it opens, and new ones as
+they arrive. What has been shown is itself in the log (`notices_shown` events), so it survives restarts.
+Notes about the peers taking a promotion (`peer_promotion`) still go to the conversation that promoted.
 
 Events in a conversation log: `message` and `event` (wake the loop), `queued`
 (a follow-up waiting for the turn to end; never shown to the model),

@@ -59,6 +59,7 @@ defmodule Molt.ConsoleTest do
 
     T.with_env(:console_port, port, fn ->
       start_supervised!(Molt.Console)
+      T.quiet_notices()
       {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false])
       assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
       :gen_tcp.send(socket, "over tcp\n")
@@ -77,6 +78,7 @@ defmodule Molt.ConsoleTest do
 
     T.with_env(:console_socket, path, fn ->
       start_supervised!(Molt.Console)
+      T.quiet_notices()
       assert %File.Stat{type: :other, mode: mode} = File.stat!(path)
       assert Bitwise.band(mode, 0o077) == 0
       {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :line, active: false])
@@ -99,6 +101,7 @@ defmodule Molt.ConsoleLineTest do
 
     T.with_env(:console_socket, path, fn ->
       start_supervised!(Molt.Console)
+      T.quiet_notices()
       {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: :raw, active: false])
       assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
 
@@ -111,13 +114,27 @@ defmodule Molt.ConsoleLineTest do
     end)
   end
 
-  defp messages_now(token), do: for(%{"type" => "message", "source" => "console", "body" => %{"text" => text}} <- Molt.Log.read("console"), text =~ token, do: text)
+  # Each connection starts a conversation of its own, so the message can be in any of them.
+  defp messages_now(token) do
+    for id <- Molt.Conversations.ids(),
+        %{"type" => "message", "source" => "console", "body" => %{"text" => text}} <- Molt.Log.read(id),
+        text =~ token,
+        do: text
+  end
+
+  defp wait_for_messages(expected, token, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
+    cond do
+      length(messages_now(token)) >= expected -> :ok
+      System.monotonic_time(:millisecond) > deadline -> flunk("timed out waiting for #{expected} messages with #{token}")
+      true -> (Process.sleep(20); wait_for_messages(expected, token, deadline))
+    end
+  end
 
   # The console messages whose text contains `token`: waits (up to 5 s) until `expected` of them are in the log, then
   # 100 ms more to see that no further one follows. With `expected` 0 it only waits that 100 ms (the caller has
   # already seen the console's reply to the line that must produce no message).
   defp messages(token, expected) do
-    if expected > 0, do: T.await("console", fn _ -> length(messages_now(token)) >= expected end)
+    if expected > 0, do: wait_for_messages(expected, token)
     Process.sleep(100)
     messages_now(token)
   end

@@ -10,7 +10,7 @@ defmodule Molt.Cluster.Sync do
 
   When a peer connects (and every `:cluster_sync_ms`), `catch_up/1` compares commits. The node that is strictly ahead
   offers its newer commits. If each has commits the other lacks, nothing changes and both record a `cluster_diverged`
-  `event` (source `promoter`) in the console log, with the same id on both so that it is written once.
+  `event` (source `promoter`) in the `notices` log (no turn), with the same id on both so that it is written once.
 
   What is not offered again by itself (the periodic comparison; an explicit `push/1` always offers): a commit that a peer
   has refused for a reason that will not change by itself (`permanent?/1`: tests or smoke test failed, kernel touched,
@@ -282,7 +282,7 @@ defmodule Molt.Cluster.Sync do
             {:i_am_ahead, theirs} ->
               commit = Cluster.commit()
               result = send_bundle(peer, theirs)
-              note_if_new("console", peer, commit, theirs, result, "catch-up")
+              note_if_new(Molt.Notices.log(), peer, commit, theirs, result, "catch-up")
               {:offered, commit, result}
 
             other ->
@@ -403,15 +403,15 @@ defmodule Molt.Cluster.Sync do
   end
 
   @doc """
-  Writes down that this node and a peer have commits the other lacks: an `event` in the console log, source `promoter`
-  (trusted, as the promoter's other notes are). Its id comes from the two commits, in sorted order, so that both nodes
+  Writes down that this node and a peer have commits the other lacks: an `event` in the `notices` log (see `Molt.Notices`:
+  it starts no turn), source `promoter`. Its id comes from the two commits, in sorted order, so that both nodes
   write the same id and each writes it once.
   """
   def record_divergence(peer, theirs) do
     mine = Cluster.commit()
     [a, b] = Enum.sort([mine, theirs])
     text = "The nodes #{Cluster.self_name()} (commit #{mine}) and #{peer} (commit #{theirs}) have diverged: each has commits the other lacks. Neither changed anything; the owner has to reconcile them."
-    body = %{"kind" => "cluster_diverged", "text" => text, "commits" => %{Cluster.self_name() => mine, peer => theirs}}
-    Molt.Router.deliver(%{"log" => "console", "source" => "promoter", "type" => "event", "body" => body, "id" => "diverged-#{String.slice(a, 0, 12)}-#{String.slice(b, 0, 12)}"})
+    commits = %{Cluster.self_name() => mine, peer => theirs}
+    Molt.Notices.add("cluster_diverged", text, %{"commits" => commits}, id: "diverged-#{String.slice(a, 0, 12)}-#{String.slice(b, 0, 12)}")
   end
 end

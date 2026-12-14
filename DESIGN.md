@@ -67,7 +67,9 @@ not "repair in place".
 | `Molt.Trust` | Which sources are trusted; whether a log is tainted. |
 | `Molt.Budget` | Caps model calls per hour. |
 | `Molt.Health`, `Molt.Heartbeat` | Self-check, and the file the watchdog watches. |
-| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. Lines: a message, `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
+| `Molt.Console` | Plain-text console (socket file or localhost TCP). The first interface. A connection starts a new conversation (id `YYYYMMDD-HHMMSS-xxxx`, UTC; the log is created at the first message). Lines: a message, `/continue`, `/resume NAME`, `/logs`, `/new`, `/notices`, `/nodes`, and on the attached conversation `/later <text>` (follow-up), `/compact [focus]`, `/cancel`. |
+| `Molt.Conversations` | Which logs are console conversations (`console` and ids of that form): new ids, listing, last activity, resolving a name or prefix. |
+| `Molt.Notices` | The fixed `notices` log: notes for the owner that belong to no conversation, and which of them have been shown (derived from `notices_shown` events). |
 
 ### The kernel (outside the node, frozen)
 
@@ -144,7 +146,8 @@ and is not visible inside at all.
   retried deliveries are harmless.
 - `log` is the conversation this event belongs to.
 - `source` is the trust label. It must be assigned at the boundary by code the
-  node cannot modify (today the console; later the gateway).
+  node cannot modify (today the console; later the gateway). Every console connection has the source
+  `console` whichever conversation it is attached to, so trust does not depend on the log id.
 - `extra` is an opaque slot. The model backend stores the provider's raw content
   blocks there so they can be sent back unchanged.
 
@@ -265,6 +268,18 @@ the log alone, so the canary (which reads the log from disk) builds the identica
   one-to-one.
 - A loop wakes on log appends, not on console input. The console is one event
   source among many.
+- **Conversations and notices.** A console connection starts its own conversation
+  (`YYYYMMDD-HHMMSS-xxxx`: sortable, readable, a random suffix and an existence check make it unique)
+  and its log comes into being with its first message. `/continue` and `/resume`
+  attach a connection to an earlier one (only `console` and ids of that form can be
+  attached: not `notices`, not tainted logs, not a job's log). Two connections may share one;
+  the message carries a connection token in `extra` so the other connection can show it.
+  `Molt.Router.route/1` still maps the source `console` to the log `console` for events that name no
+  log (the smoke test in the kernel relies on it); the console itself always names one.
+  Notes for the owner that belong to no conversation (`cluster_diverged`, catch-up notes, a turn that failed
+  after a promotion) go to the log `notices`, where `Molt.Event.wake?/1` is false and the router starts no loop,
+  so they cost no model call. "Shown" is a `notices_shown` event carrying the id of the last notice shown:
+  the unseen ones are those after the furthest marker. `peer_promotion` notes stay with the promoting conversation.
 - A message that arrives mid-turn steers: the turn's next model call sees it, or
   a new turn follows if the turn had already read the log for its last call.
   A `queued` event is held until the turn has ended (see "Steering and
@@ -322,8 +337,8 @@ Decisions taken, and who builds them:
    nothing is forced back. When a peer connects (and every
    `MOLT_CLUSTER_SYNC_MS`) the nodes compare commits: the one strictly ahead
    offers its commits. If each has commits the other lacks, nothing changes
-   and both write one `cluster_diverged` event to the console log, which the
-   owner has to reconcile. `promote` does not wait for the peers.
+   and both write one `cluster_diverged` event to the `notices` log (which starts no
+   turn, and which the console shows), which the owner has to reconcile. `promote` does not wait for the peers.
 2. **One trust domain.** Connected nodes can run code on each other, so every
    machine in the peer list is trusted as much as any other. What a peer can
    reach on this machine is whatever this node's sandbox allows. A machine that
@@ -413,7 +428,9 @@ being reverted.
 
 To shorten the time before such breakage is noticed, a turn that ends in an
 error within half an hour of a promotion is reported to the conversation that
-made the change, once per failing conversation and commit.
+made the change, once per failing conversation and commit. The same report is
+always written to the `notices` log too, so a promotion made by a peer, or by
+no conversation, is not lost.
 
 ### Hot loading
 

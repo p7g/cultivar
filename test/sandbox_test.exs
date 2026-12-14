@@ -124,12 +124,14 @@ defmodule Molt.SandboxTest do
     end)
 
     step("is restarted, still sandboxed, when it stops responding", fn ->
+      # This connection's conversation is its own log (not `console`): the file to watch is that one's.
+      {conversation, _} = Code.eval_string(inside(console, "Process.get(:molt_turn).log"))
       :gen_tcp.send(console, ~s|eval: System.cmd("kill", ["-STOP", System.pid()])\n|)
       old = File.read!(Path.join(root, "data/node.pid"))
       wait_for(fn -> File.read(Path.join(root, "data/node.pid")) not in [{:ok, old}, {:error, :enoent}] end, 600)
       # On restart the loop finishes the turn that was cut off, telling the model its eval was
       # interrupted. Wait for that reply, then connect afresh, so it is not mistaken for ours.
-      log = Path.join(root, "data/logs/#{Base.url_encode64("console", padding: false)}.jsonl")
+      log = Path.join(root, "data/logs/#{Base.url_encode64(conversation, padding: false)}.jsonl")
 
       wait_for(fn ->
         last = log |> File.read!() |> String.split("\n", trim: true) |> List.last() |> JSON.decode!()

@@ -292,6 +292,7 @@ defmodule Molt.FollowUpTest do
 
       T.with_env(:console_port, port, fn ->
         start_supervised!(Molt.Console)
+        T.quiet_notices()
         {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, packet: :line, active: false])
         assert {:ok, "molt console." <> _} = :gen_tcp.recv(socket, 0, 2_000)
         key = T.hold_key()
