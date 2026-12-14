@@ -68,32 +68,16 @@ defmodule Molt.Promoter do
         {:error, {:cluster_lock, "another node's promotion held the cluster lock for #{div(Molt.Config.get(:cluster_lock_ms), 1000)}s. Nothing changed; try again later."}}
 
       {:ok, holder} ->
-        result =
-          try do
-            GenServer.call(__MODULE__, {:promote, Path.expand(path), summary, turn}, :infinity)
-          catch
-            kind, reason ->
-              Molt.Cluster.Sync.release(holder)
-              :erlang.raise(kind, reason, __STACKTRACE__)
-          end
-
-        case result do
-          {:exec, commit} ->
-            offer(commit, turn, holder)
-            exit({:molt_exec, commit})
-
-          {:ok, commit} ->
-            offer(commit, turn, holder)
-            result
-
-          other ->
-            Molt.Cluster.Sync.release(holder)
-            other
+        # The promoter process takes the lock over (see handle_call/3) and passes it on to the offer, so that a
+        # caller that ends half-way (an eval cancelled or out of time) neither leaves the lock held nor loses the offer.
+        case GenServer.call(__MODULE__, {:promote, Path.expand(path), summary, turn, holder}, :infinity) do
+          {:exec, commit} -> exit({:molt_exec, commit})
+          result -> result
         end
     end
   end
 
-  # The promotion is done here. The peers are offered the commit in the background, under the same lock.
+  # The promotion is done. The peers are offered the commit in the background, under the same lock.
   defp offer(commit, turn, holder) do
     Molt.Cluster.Sync.offer(commit, (turn && turn.log) || Molt.Notices.log(), holder)
   catch
@@ -174,13 +158,26 @@ defmodule Molt.Promoter do
   def init(_), do: {:ok, nil}
 
   @impl true
-  def handle_call({:promote, path, summary, turn}, _from, state) do
+  def handle_call({:promote, path, summary, turn}, from, state), do: handle_call({:promote, path, summary, turn, nil}, from, state)
+
+  def handle_call({:promote, path, summary, turn, holder}, _from, state) do
     result =
-      try do
-        run(path, summary, turn)
-      catch
-        kind, reason -> {:error, {:promoter_crashed, Exception.format(kind, reason, __STACKTRACE__)}}
+      case Molt.Cluster.Sync.transfer(holder, self()) do
+        :ok ->
+          try do
+            run(path, summary, turn)
+          catch
+            kind, reason -> {:error, {:promoter_crashed, Exception.format(kind, reason, __STACKTRACE__)}}
+          end
+
+        {:error, :lock_lost} ->
+          {:error, {:cluster_lock, "the cluster lock was freed before the promotion began (the caller ended). Nothing changed; try again."}}
       end
+
+    case result do
+      {tag, commit} when tag in [:exec, :ok] -> offer(commit, turn, holder)
+      _ -> Molt.Cluster.Sync.release(holder)
+    end
 
     {:reply, result, state}
   end
