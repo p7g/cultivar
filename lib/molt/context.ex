@@ -221,13 +221,31 @@ defmodule Molt.Context do
   # A follow-up is shown only once it has been delivered, as an ordinary message (see `Molt.Loop`).
   defp message(%{"type" => "queued"}, _), do: []
   defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
-  defp message(%{"type" => "message", "source" => source, "body" => body}, _), do: [user("[message from #{source}]\n#{text(body)}")]
+  defp message(%{"type" => "message", "source" => source, "body" => body} = event, _) when is_binary(source) do
+    if Molt.Trust.remote?(source),
+      do: [user(remote_header(source, event["extra"]) <> "\n" <> text(body))],
+      else: [user("[message from #{source}]\n#{text(body)}")]
+  end
+
   defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]
   defp message(%{"type" => "code_changed", "body" => body}, _), do: [user(code_changed(body))]
   defp message(%{"type" => "cancelled"}, _), do: [user("[the previous turn was cancelled]")]
   defp message(%{"type" => "error", "body" => body}, _), do: [user("[the previous turn ended with an error: #{body["reason"]}]")]
   # Unknown event types are skipped, so newer writers do not break older readers.
   defp message(_, _), do: []
+
+  # The header of a message from a log on another node: who is speaking, and whether that log is tainted. Starts "[message from ",
+  # like the other headers. Built from `extra["from"]` (written by `Molt.Cluster`), or from the source label if that is missing.
+  defp remote_header(source, extra) do
+    case extra do
+      %{"from" => %{"node" => node} = from} ->
+        who = if from["log"], do: "node #{node}, log #{from["log"]}", else: "node #{node}"
+        "[message from #{who}" <> if(from["tainted"], do: "; that log has read untrusted content", else: "") <> "]"
+
+      _ ->
+        "[message from #{source}]"
+    end
+  end
 
   # The note a promotion leaves in every conversation. Older notes have no "files".
   defp code_changed(body) do

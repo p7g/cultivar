@@ -119,6 +119,135 @@ defmodule Molt.Cluster do
   defp show({:error, reason}), do: "commit unknown (#{inspect(reason)})"
   defp show(_), do: "commit unknown"
 
+  # -- loops working together --------------------------------------------------
+
+  @doc """
+  Appends a message to a log on another node (creating the log there if it is new), which starts or steers that log's
+  loop there, and returns at once with `:ok` or `{:error, reason}` (`:unreachable`, `:timeout`, `:older_code`, ...).
+  `node_name` is a cluster name (see `node_for/1`). For use from eval.
+
+  The receiving node decides the event's `source` (see `Molt.Trust.remote_source/3`): the sender says only which of its
+  logs is speaking (the log of the turn this runs in) and whether that log is tainted. A tainted sender's message is
+  untrusted on arrival and taints the receiving log.
+  """
+  def tell(node_name, log, text) when is_binary(log) and is_binary(text) do
+    with {:ok, _event} <- send_message(node_name, log, text, :accept, [], 10_000), do: :ok
+  end
+
+  @doc """
+  Like `tell/3`, then waits (at most `timeout_s` seconds) until that loop has finished the turn the message started,
+  and returns `{:ok, text}`, the text of the final reply. Errors: `{:error, :timeout}`, `{:error, :unreachable}`,
+  `{:error, :older_code}`, `{:error, {:turn_error, reason}}` (the turn ended in an error), `{:error, :cancelled}`, and
+  `{:error, {:reply_untrusted, why}}`: if the answering log is tainted (it has read untrusted content) its reply is not
+  handed to the asking eval, whose results are trusted. The wait happens on the other node, in a function it has.
+  """
+  def ask(node_name, log, text, timeout_s) when is_binary(log) and is_binary(text) and is_number(timeout_s) do
+    ms = round(timeout_s * 1000)
+
+    case send_message(node_name, log, text, :accept_and_wait, [ms], ms + 5_000) do
+      {:ok, {:ok, reply}} -> {:ok, reply}
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp send_message(node_name, log, text, function, extra_args, call_timeout) do
+    from_log = with %{log: l} <- Process.get(:molt_turn), do: l
+    tainted = is_binary(from_log) and Molt.Trust.tainted?(Molt.Log.read(from_log))
+    message = %{"from_log" => if(is_binary(from_log), do: from_log), "tainted" => tainted, "log" => log, "text" => text, "id" => Molt.Event.new_id()}
+
+    case call(node_for(node_name), __MODULE__, function, [message | extra_args], call_timeout) do
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:ok, other} -> {:ok, other}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Called by name from another node (see `tell/3`): appends the message to the log and wakes its loop. The sender is
+  the node this call came from (the group leader of an `:erpc` call is on the calling node), never something the
+  message says; a `"source"` in the message is ignored. Returns `{:ok, event}` or `{:error, reason}`.
+  """
+  def accept(%{"log" => log, "text" => text} = message) when is_binary(log) and log != "" and is_binary(text) do
+    with {:ok, from} <- sender() do
+      source = Molt.Trust.remote_source(name_of(from), message["from_log"], message["tainted"] == true)
+      from_info = %{"node" => name_of(from), "log" => message["from_log"], "tainted" => message["tainted"] == true}
+
+      deliver = %{"log" => log, "source" => source, "type" => "message", "body" => %{"text" => text}, "extra" => %{"from" => from_info}}
+      deliver = if is_binary(message["id"]), do: Map.put(deliver, "id", message["id"]), else: deliver
+      with {:ok, event} <- Molt.Router.deliver(deliver), do: {:ok, event}
+    end
+  end
+
+  def accept(_), do: {:error, :bad_message}
+
+  @doc "Like `accept/1`, then waits up to `timeout_ms` for the turn the message started to finish. Returns `{:ok, text}` or `{:error, reason}`; see `ask/4`."
+  def accept_and_wait(%{"log" => log} = message, timeout_ms) do
+    Molt.Log.subscribe(log)
+
+    with {:ok, event} <- accept(message) do
+      deadline = System.monotonic_time(:millisecond) + timeout_ms
+      sent = event["id"]
+
+      case await_turn(log, sent, deadline) do
+        {:ok, text} ->
+          if Molt.Trust.tainted?(Molt.Log.read(log)),
+            do: {:error, {:reply_untrusted, "the log #{log} on #{self_name()} has read untrusted content, so its reply is not returned to an eval; read it there with Molt.Log.read/1"}},
+            else: {:ok, text}
+
+        other ->
+          other
+      end
+    end
+  end
+
+  # The turn that answers a message is the first to end having seen it (as in `Molt.Console.say/2`).
+  defp await_turn(log, sent, deadline) do
+    receive do
+      {:event, %{"log" => ^log, "type" => type, "body" => body} = event} when type in ["assistant", "error", "cancelled"] ->
+        if (body["evals"] || []) == [] and not Molt.Model.truncated?(event["extra"] || %{}) and seen?(log, body["seen"], sent) do
+          case type do
+            "assistant" -> {:ok, body["text"] || ""}
+            "error" -> {:error, {:turn_error, body["reason"]}}
+            "cancelled" -> {:error, :cancelled}
+          end
+        else
+          await_turn(log, sent, deadline)
+        end
+
+      {:event, _} ->
+        await_turn(log, sent, deadline)
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) -> {:error, :timeout}
+    end
+  end
+
+  defp seen?(log, seen, sent) do
+    ids = Enum.map(Molt.Log.read(log), & &1["id"])
+    with s when is_integer(s) <- Enum.find_index(ids, &(&1 == seen)), i when is_integer(i) <- Enum.find_index(ids, &(&1 == sent)), do: s >= i
+  end
+
+  # The node a call came from. The process that runs an `:erpc` call has the caller's group leader.
+  defp sender do
+    from = node(Process.group_leader())
+    if from == node() or from in Node.list(), do: {:ok, from}, else: {:error, :unknown_sender}
+  end
+
+  @doc """
+  The logs on this node and on every connected peer, as `{node_name, log}` pairs (this node's own under `self_name/0`).
+  A peer that cannot answer in time, or is on older code, is left out.
+  """
+  def logs do
+    nodes = [{self_name(), node()} | for(peer <- connected(), do: {peer, node_for(peer)})]
+
+    nodes
+    |> Task.async_stream(fn {name, node} -> {name, call(node, Molt.Log, :logs, [])} end, timeout: Molt.Config.get(:cluster_call_ms) + 1_000, on_timeout: :kill_task)
+    |> Enum.flat_map(fn
+      {:ok, {name, {:ok, logs}}} -> for log <- logs, do: {name, log}
+      _ -> []
+    end)
+  end
+
   # -- the process ------------------------------------------------------------
 
   @impl true
