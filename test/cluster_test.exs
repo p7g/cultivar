@@ -246,6 +246,13 @@ defmodule Molt.ClusterTest do
     end)
 
     step("a peer's own checks refuse a commit that fails them, and it stays as it was", fn ->
+      # c has diverged and plays no part here. It is stopped first: otherwise a's new commit is
+      # compared with c's, a new note that the two have diverged wakes a's console conversation
+      # in the middle of the eval below, and the scripted model answers that note instead of
+      # reporting the eval's result.
+      stop(nodes["c"])
+      wait_for(fn -> inside(a, "Molt.Cluster.connected()") == ~s|["b"]| end, 150)
+
       # A commit that never went through a's promoter: it adds a test that fails.
       before = inside(b, "Molt.Cluster.commit()")
 
