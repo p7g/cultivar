@@ -138,6 +138,8 @@ defmodule Cultivar.ClusterSyncRealTest do
 
     # a's note for b is written when b has finished loading, so wait for the notes first
     Peers.wait(fn -> length(notes(a)) == 2 end, 300_000)
+    # If b refused, its note says why: show that rather than only the commit it stayed on.
+    assert Enum.find(notes(a), &(&1["peer"] == names.b))["outcome"] == "took", inspect(notes(a), pretty: true, limit: :infinity, printable_limit: 4_000)
     assert commit(b) == tip
     assert rpc(b, Cultivar.Probe, :hi) == :hello
     assert git(repos.b, ["rev-parse", "last-good"]) == tip
