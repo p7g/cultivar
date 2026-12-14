@@ -61,6 +61,10 @@ defmodule Molt.Config do
     end
   end
 
+  # How long after a failed question to the gateway about the model's window it may be asked again, in ms
+  # (MOLT_WINDOW_RETRY_MS, default 300000). See `Molt.Window`.
+  defp default(:window_retry_ms), do: int("MOLT_WINDOW_RETRY_MS", Molt.Window.default_retry_ms())
+
   # The context window in tokens, if the owner states it (it then overrides what the provider says); nil if not set.
   defp default(:context_window) do
     case System.get_env("MOLT_CONTEXT_WINDOW") do

@@ -19,6 +19,14 @@ defmodule Molt.WindowTest do
     {:ok, windows_file: file, model: "test-model-#{System.unique_integer([:positive])}"}
   end
 
+  defp flush_asked do
+    receive do
+      {:asked, _} -> flush_asked()
+    after
+      0 -> :ok
+    end
+  end
+
   defp with_settings(settings, fun) do
     Enum.reduce(settings, fun, fn {k, v}, inner -> fn -> T.with_env(k, v, inner) end end).()
   end
@@ -133,8 +141,28 @@ defmodule Molt.WindowTest do
       end)
     end
 
-    test "with an unknown window it is 100000 tokens, and that is logged once per model, not on every call", %{model: model} do
+    test "a number of tokens is used as it is when the window is unknown, with no log", %{model: model} do
       with_settings([model_id: model, backend: "fake", context_window: nil, compact_at: 300_000], fn ->
+        log =
+          capture_log(fn ->
+            for _ <- 1..3, do: assert(%{tokens: 300_000, how: :as_set_unknown, window: nil, source: :unknown} = Molt.Window.threshold())
+          end)
+
+        assert log == ""
+        assert Molt.Window.tokens() == 300_000
+      end)
+
+      with_settings([model_id: model, backend: "fake", context_window: nil, compact_at: 5_000], fn ->
+        assert %{tokens: 5_000, how: :as_set_unknown} = Molt.Window.threshold()
+      end)
+
+      with_settings([model_id: model, backend: "fake", context_window: nil, compact_at: 5_000_000], fn ->
+        assert %{tokens: 5_000_000, how: :as_set_unknown} = Molt.Window.threshold()
+      end)
+    end
+
+    test "a share with an unknown window is 100000 tokens, and that is logged once per model, not on every call", %{model: model} do
+      with_settings([model_id: model, backend: "fake", context_window: nil, compact_at: "70%"], fn ->
         log =
           capture_log(fn ->
             for _ <- 1..5, do: assert(%{tokens: 100_000, how: :fallback, window: nil, source: :unknown} = Molt.Window.threshold())
@@ -145,13 +173,16 @@ defmodule Molt.WindowTest do
         assert log =~ "100000"
       end)
 
-      with_settings([model_id: model <> "-b", backend: "fake", context_window: nil, compact_at: "70%"], fn ->
+      with_settings([model_id: model <> "-b", backend: "fake", context_window: nil, compact_at: "10%"], fn ->
         assert capture_log(fn -> assert %{tokens: 100_000, how: :fallback} = Molt.Window.threshold() end) =~ model <> "-b"
       end)
+    end
 
-      # a setting below the fallback needs none
-      with_settings([model_id: model <> "-c", backend: "fake", context_window: nil, compact_at: 5_000], fn ->
-        assert capture_log(fn -> assert %{tokens: 5_000, how: :as_set_unknown} = Molt.Window.threshold() end) == ""
+    test "a window learned from an error caps a token setting that was used as it was", %{model: model} do
+      with_settings([model_id: model, backend: "fake", context_window: nil, compact_at: 300_000], fn ->
+        assert %{tokens: 300_000, how: :as_set_unknown} = Molt.Window.threshold()
+        Molt.Window.learn({:http, 400, ~s({"error":{"message":"prompt is too long: 320000 tokens > 200000 maximum"}})})
+        assert %{tokens: 180_000, how: :capped, source: :error} = Molt.Window.threshold()
       end)
     end
 
@@ -224,14 +255,12 @@ defmodule Molt.WindowTest do
 
       with_settings([model_id: model, backend: "anthropic", api_socket: missing, context_window: nil, compact_at: 300_000], fn ->
         assert Molt.Window.lookup() == {nil, :unknown}
-        capture_log(fn -> assert %{tokens: 100_000} = Molt.Window.threshold() end)
+        assert %{tokens: 300_000, how: :as_set_unknown} = Molt.Window.threshold()
       end)
 
       for {status, body} <- [
-            {503, ~s({"error":{"message":"the gateway has no key"}})},
             {404, ~s({"error":{"message":"not found"}})},
             {200, JSON.encode!(%{"id" => "x", "max_input_tokens" => nil, "max_tokens" => nil})},
-            {200, "not json"},
             {200, "[1]"}
           ] do
         Molt.Window.reset()
@@ -240,11 +269,90 @@ defmodule Molt.WindowTest do
         with_settings([model_id: model, backend: "anthropic", api_socket: socket, context_window: nil], fn ->
           assert Molt.Window.lookup() == {nil, :unknown}, "status #{status}: #{body}"
           assert_received {:asked, _}
-          # asked once: the answer "unknown" is remembered for the life of the node
+          # asked once: an answer "no figure" is remembered for the life of the node
           assert Molt.Window.lookup() == {nil, :unknown}
           refute_receive {:asked, _}, 50
         end)
       end
+    end
+
+    test "a failure to get an answer is asked again, but not before the retry interval and not on every call", %{model: model, windows_file: file} do
+      for {status, body} <- [{503, ~s({"error":{"message":"the gateway has no key"}})}, {500, "oops"}, {200, "not json"}] do
+        Molt.Window.reset()
+        File.rm(file)
+        flush_asked()
+        {:ok, state} = Agent.start_link(fn -> {status, body} end)
+        socket = gateway(fn _ -> Agent.get(state, & &1) end)
+
+        with_settings([model_id: model, backend: "anthropic", api_socket: socket, context_window: nil, window_retry_ms: 400], fn ->
+          assert Molt.Window.lookup() == {nil, :unknown}
+          assert_received {:asked, _}
+          # within the interval: not asked, however many calls
+          for _ <- 1..5, do: assert(Molt.Window.lookup() == {nil, :unknown})
+          refute_receive {:asked, _}, 50
+
+          # after it, the next call asks again; the gateway has a key now
+          Agent.update(state, fn _ -> {200, info(model, 1_000_000)} end)
+          Process.sleep(450)
+          assert Molt.Window.lookup() == {1_000_000, :provider}
+          assert_received {:asked, _}
+
+          # ... and an answer is asked for once
+          for _ <- 1..3, do: assert(Molt.Window.lookup() == {1_000_000, :provider})
+          refute_receive {:asked, _}, 50
+        end)
+      end
+    end
+
+    test "a failed attempt that fails again waits another interval; a missing socket never raises", %{model: model} do
+      missing = Path.join(System.tmp_dir!(), "molt-window-nowhere-#{System.unique_integer([:positive])}.sock")
+
+      with_settings([model_id: model, backend: "anthropic", api_socket: missing, context_window: nil, window_retry_ms: 300_000], fn ->
+        for _ <- 1..3, do: assert(Molt.Window.lookup() == {nil, :unknown})
+        assert Molt.Window.query(model) == :failed
+        assert Molt.Window.ask_provider(model) == nil
+      end)
+
+      Molt.Window.reset()
+      socket = gateway(fn _ -> {503, "no key"} end)
+
+      with_settings([model_id: model, backend: "anthropic", api_socket: socket, context_window: nil, window_retry_ms: 300], fn ->
+        assert Molt.Window.lookup() == {nil, :unknown}
+        assert_received {:asked, _}
+        Process.sleep(350)
+        assert Molt.Window.lookup() == {nil, :unknown}
+        assert_received {:asked, _}
+        assert Molt.Window.lookup() == {nil, :unknown}
+        refute_receive {:asked, _}, 50
+      end)
+    end
+
+    test "the retry interval defaults to five minutes" do
+      saved = Application.fetch_env(:molt, :window_retry_ms)
+      Application.delete_env(:molt, :window_retry_ms)
+      old = System.get_env("MOLT_WINDOW_RETRY_MS")
+      System.delete_env("MOLT_WINDOW_RETRY_MS")
+
+      try do
+        assert Molt.Config.get(:window_retry_ms) == 300_000
+        System.put_env("MOLT_WINDOW_RETRY_MS", "1000")
+        assert Molt.Config.get(:window_retry_ms) == 1_000
+      after
+        if old, do: System.put_env("MOLT_WINDOW_RETRY_MS", old), else: System.delete_env("MOLT_WINDOW_RETRY_MS")
+        with {:ok, v} <- saved, do: Application.put_env(:molt, :window_retry_ms, v)
+      end
+    end
+
+    test "a 404 is an answer: asked once", %{model: model} do
+      socket = gateway(fn _ -> {404, ~s({"error":{"message":"not found"}})} end)
+
+      with_settings([model_id: model, backend: "anthropic", api_socket: socket, context_window: nil, window_retry_ms: 0], fn ->
+        assert Molt.Window.lookup() == {nil, :unknown}
+        assert_received {:asked, _}
+        assert Molt.Window.lookup() == {nil, :unknown}
+        refute_receive {:asked, _}, 50
+        assert Molt.Window.query(model) == {:answer, nil}
+      end)
     end
 
     test "only the anthropic backend asks", %{model: model} do
@@ -330,7 +438,14 @@ defmodule Molt.WindowTest do
         capture_log(fn ->
           assert {_, {:info, text}} = Molt.Console.handle("/context", %{log: nil, token: "t"})
           assert text =~ "window: unknown"
-          assert text =~ "compacts at: 100000 tokens"
+          assert text =~ "compacts at: 300000 tokens (MOLT_COMPACT_AT 300000 tokens, as set; the window is unknown, so there is no cap)"
+        end)
+      end)
+
+      with_settings([model_id: model <> "-p", backend: "fake", context_window: nil, compact_at: "70%"], fn ->
+        capture_log(fn ->
+          assert {_, {:info, text}} = Molt.Console.handle("/context", %{log: nil, token: "t"})
+          assert text =~ "compacts at: 100000 tokens (MOLT_COMPACT_AT 70% is a share and needs the window, which is unknown; the fallback)"
         end)
       end)
     end

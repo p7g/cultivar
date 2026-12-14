@@ -14,23 +14,29 @@ defmodule Molt.Window do
     1. `:context_window` (environment `MOLT_CONTEXT_WINDOW`, tokens): `:setting`;
     2. the provider: `GET /v1/models/MODEL` on the gateway's socket (`:api_socket`) answers
        `{"id", "max_input_tokens": N | null, "max_tokens": M | null}` (404 for a model it does not know, 503 when it holds
-       no key). Asked once per model per node, and only for the `anthropic` backend with a gateway socket (the `openai`
-       backend and the fake one have nothing to ask). Source `:provider`;
+       no key). Only for the `anthropic` backend with a gateway socket (the `openai` backend and the fake one have
+       nothing to ask). Source `:provider`. An answer is asked for once per model per node: a figure, a 404 or a null
+       (a 200 whose body is JSON without a usable figure). Failing to get an answer at all (the socket is not there, a
+       timeout, a 503, any other status, a body that is not JSON) is not remembered as an answer: it is asked again,
+       but no sooner than `:window_retry_ms` (environment `MOLT_WINDOW_RETRY_MS`, default `300000`, five minutes)
+       after the last attempt, and never on every call;
     3. what a "prompt too long" error revealed (`learn/1`): only when the error states the maximum, in the form
        `N tokens > M maximum` (Anthropic's wording; the format is not guessed at beyond that). Source `:error`.
 
-  Answers are remembered in `context_windows.json` in the data directory (`{"MODEL": {"provider": N, "error": M}}`),
-  and in memory, loaded from that file on first use, so a restarted node does not ask again. Only answers are kept:
-  that the gateway had no answer is remembered in memory only, for the life of the node (so a node started before
-  its gateway has a key asks again after a restart). Nothing here ever raises or blocks a turn for long: a failure
-  of any kind means "unknown".
+  Answers with a figure are remembered in `context_windows.json` in the data directory
+  (`{"MODEL": {"provider": N, "error": M}}`), and in memory, loaded from that file on first use, so a restarted node
+  does not ask again. That the gateway answered "no figure" (404, null) is remembered in memory only, for the life of
+  the node; so is the time of the last failed attempt. Nothing here ever raises or blocks a turn for long (one
+  attempt is bounded by a few seconds, and only one process makes it): a failure of any kind means "unknown".
 
   ## The threshold
 
-  `threshold/1`, in tokens: a token setting is used as it is, but at most 90% of the window when that is known;
-  a share is taken of the known window. When the window is unknown there is nothing to measure against, so the
-  threshold is `#{100_000}` tokens (or the setting, if that is smaller), and the node says so once per model in its
-  log (not on every call). `Molt.Compact.size_due?/1` uses it.
+  `threshold/1`, in tokens: a number of tokens is the threshold, except that it is never above 90% of a window that
+  is known. Only a share needs the window: a share is taken of the known window, and with an unknown window it falls
+  back to `#{100_000}` tokens, which the node says once per model in its log (not on every call). So with the default
+  `300000` and no window known the threshold is 300000. If that is more than the model takes, the "prompt too long"
+  path compacts with a reduced request, and an error that states the maximum teaches the window (`learn/1`), after
+  which the 90% cap applies. `Molt.Compact.size_due?/1` uses it.
   """
 
   require Logger
@@ -39,9 +45,13 @@ defmodule Molt.Window do
   @default 300_000
   @cap_percent 90
   @file_name "context_windows.json"
+  @default_retry_ms 300_000
 
   @doc "The tokens used for the threshold when the window is not known."
   def fallback, do: @fallback
+
+  @doc "The default of `:window_retry_ms`: how long after a failed attempt the gateway is asked again."
+  def default_retry_ms, do: @default_retry_ms
 
   @doc "The default of `:compact_at`."
   def default, do: @default
@@ -103,7 +113,7 @@ defmodule Molt.Window do
     entry = entry(model)
 
     entry =
-      if is_integer(entry["provider"]) or asked?(model) do
+      if is_integer(entry["provider"]) or not ask_due?(model) do
         entry
       else
         ask_once(model)
@@ -117,23 +127,60 @@ defmodule Molt.Window do
     end
   end
 
-  # Only one process asks; the others wait for it and read what it found.
+  # Only one process asks; the others wait for it and read what it found. What was found is an answer (kept: asked
+  # once) or a failure (only the time of the attempt is kept, so that it is not repeated before `:window_retry_ms`).
   defp ask_once(model) do
     :global.trans({{__MODULE__, model}, self()}, fn ->
-      unless asked?(model) do
-        :persistent_term.put({__MODULE__, :asked, model}, true)
-        with n when is_integer(n) <- ask_provider(model), do: remember(model, "provider", n)
+      if ask_due?(model) do
+        case query(model) do
+          {:answer, n} ->
+            :persistent_term.put({__MODULE__, :asked, model}, true)
+            if is_integer(n), do: remember(model, "provider", n)
+
+          :failed ->
+            :persistent_term.put({__MODULE__, :failed_at, model}, System.monotonic_time(:millisecond))
+        end
       end
     end, [node()])
   end
 
-  defp asked?(model), do: :persistent_term.get({__MODULE__, :asked, model}, false)
+  # Not due once it has been answered, nor within the retry interval after a failed attempt.
+  defp ask_due?(model) do
+    if :persistent_term.get({__MODULE__, :asked, model}, false) do
+      false
+    else
+      case :persistent_term.get({__MODULE__, :failed_at, model}, nil) do
+        nil -> true
+        at -> System.monotonic_time(:millisecond) - at >= retry_ms()
+      end
+    end
+  end
+
+  defp retry_ms do
+
+    case Molt.Config.get(:window_retry_ms) do
+      n when is_integer(n) and n >= 0 -> n
+      _ -> @default_retry_ms
+    end
+  end
 
   @doc """
   Asks the gateway about a model: the `max_input_tokens` it reports, or nil (no gateway, the wrong backend, 404, 503,
-  null, an unreadable answer, a timeout: all mean "do not know"). Never raises.
+  null, an unreadable answer, a timeout: all mean "do not know"). Never raises. `query/1` tells an answer from a failure.
   """
   def ask_provider(model) do
+    case query(model) do
+      {:answer, n} -> n
+      :failed -> nil
+    end
+  end
+
+  @doc """
+  `{:answer, n}` (n is the figure, or nil: the model has none, the API does not know it, or there is nothing to ask)
+  or `:failed` (no answer was obtained: no connection, a timeout, a 503 or any other status than 200 and 404, a
+  body that is not JSON). Never raises.
+  """
+  def query(model) do
     socket = Molt.Config.get(:api_socket)
 
     if Molt.Config.get(:backend) == "anthropic" and is_binary(socket) and is_binary(model) and model =~ ~r/\A[A-Za-z0-9._:-]{1,100}\z/ do
@@ -145,18 +192,24 @@ defmodule Molt.Window do
       case :httpc.request(:get, {url, []}, [timeout: 5_000, connect_timeout: 3_000], [body_format: :binary], :molt_gateway) do
         {:ok, {{_, 200, _}, _headers, body}} ->
           case JSON.decode(body) do
-            {:ok, %{"max_input_tokens" => n}} when is_integer(n) and n > 0 -> n
-            _ -> nil
+            {:ok, %{"max_input_tokens" => n}} when is_integer(n) and n > 0 -> {:answer, n}
+            {:ok, _} -> {:answer, nil}
+            _ -> :failed
           end
 
+        {:ok, {{_, 404, _}, _headers, _body}} ->
+          {:answer, nil}
+
         _ ->
-          nil
+          :failed
       end
+    else
+      {:answer, nil}
     end
   rescue
-    _ -> nil
+    _ -> :failed
   catch
-    _, _ -> nil
+    _, _ -> :failed
   end
 
   @doc """
@@ -248,8 +301,8 @@ defmodule Molt.Window do
   @doc """
   The size, in tokens, above which a conversation is compacted: `%{model, window, source, tokens, setting, how}`.
   `how` is `:as_set`, `:capped` (a token setting above 90% of the window), `:share` (a percentage of the window),
-  `:fallback` (window unknown: #{@fallback} tokens) or `:as_set_unknown` (window unknown, a setting at or below
-  that). Logs once per model when it falls back.
+  `:as_set_unknown` (a token setting, window unknown: used as it is) or `:fallback` (a percentage, window unknown:
+  #{@fallback} tokens). Logs once per model when it falls back.
   """
   def threshold(model \\ Molt.Config.get(:model_id)) do
     {window, source} = lookup(model)
@@ -257,8 +310,8 @@ defmodule Molt.Window do
 
     {tokens, how} =
       case {setting, window} do
-        {{:tokens, n}, nil} when n <= @fallback -> {n, :as_set_unknown}
-        {_, nil} -> {@fallback, :fallback}
+        {{:tokens, n}, nil} -> {n, :as_set_unknown}
+        {{:percent, _}, nil} -> {@fallback, :fallback}
         {{:tokens, n}, w} -> if n > div(w * @cap_percent, 100), do: {div(w * @cap_percent, 100), :capped}, else: {n, :as_set}
         {{:percent, p}, w} -> {trunc(w * p / 100), :share}
       end
@@ -309,10 +362,10 @@ defmodule Molt.Window do
     how =
       case t.how do
         :as_set -> "MOLT_COMPACT_AT #{setting}"
-        :as_set_unknown -> "MOLT_COMPACT_AT #{setting}; the window is unknown"
+        :as_set_unknown -> "MOLT_COMPACT_AT #{setting}, as set; the window is unknown, so there is no cap"
         :capped -> "MOLT_COMPACT_AT #{setting}, capped at 90% of the window"
         :share -> "#{setting} of the window"
-        :fallback -> "MOLT_COMPACT_AT #{setting} cannot be applied to an unknown window; the fallback"
+        :fallback -> "MOLT_COMPACT_AT #{setting} is a share and needs the window, which is unknown; the fallback"
       end
 
     size =
