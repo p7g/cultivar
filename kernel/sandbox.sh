@@ -76,6 +76,10 @@ for tool in erl elixir mix git; do
   # installation's bin/ is a script that needs the lib/ and erts-*/ next to it),
   # and the same for wherever a symlink leads.
   for dir in "$(dirname "$path")" "$(dirname "$(dirname "$path")")" "$(dirname "$(dirname "$real")")"; do
+    # A running Erlang VM puts its own erts-*/bin first on the PATH it hands to
+    # child processes, so erl can be found there. That erl still needs the
+    # installation the erts-* directory sits in.
+    case "$(basename "$dir")" in erts-*) dir="$(dirname "$dir")" ;; esac
     shown "$dir" || args+=(--ro-bind "$dir" "$dir")
   done
 done
