@@ -289,7 +289,7 @@ defmodule Molt.Promoter do
       {"MOLT_CANARY_LOG", turn.log},
       {"MOLT_CANARY_EVAL", turn.eval_id},
       {"MOLT_CANARY_COMMIT", tip}
-    ]
+    ] ++ cluster_env_unset()
 
     {output, status} = Molt.Sh.run("mix", ["run", "--no-start", "-e", "Molt.Canary.main()"], cd: path, env: env)
     marker = Molt.Canary.marker()
@@ -413,9 +413,20 @@ defmodule Molt.Promoter do
       {"MOLT_CONSOLE_SOCKET", nil},
       {"MOLT_API_SOCKET", nil},
       {"ANTHROPIC_API_KEY", nil}
-    ]
+    ] ++ cluster_env_unset()
 
     Molt.Sh.run("mix", args, cd: path, env: env)
+  end
+
+  @doc """
+  The environment entries (`{name, nil}`, which `System.cmd/3` reads as "unset") that keep a fresh VM out of the cluster
+  this node is in: every `MOLT_NODE_*` and `MOLT_CLUSTER_*` variable of `environment`. A VM started from a clustered
+  node's environment would otherwise start `Molt.Cluster` under the inherited name (the smoke test, which is a kernel
+  file and cannot pin anything itself, starts the whole application) and hold the promotion lock, and the test suite
+  would find itself in a cluster. Every VM the promoter starts gets these, whatever the test helper does.
+  """
+  def cluster_env_unset(environment \\ System.get_env()) do
+    for {name, _} <- environment, String.starts_with?(name, ["MOLT_NODE_", "MOLT_CLUSTER_"]), do: {name, nil}
   end
 
   defp last(text, chars), do: if(String.length(text) > chars, do: String.slice(text, -chars, chars), else: text)

@@ -9,6 +9,15 @@ Application.put_env(:molt, :console_socket, nil)
 # Setting :api_socket to nil keeps every test off the real gateway. MOLT_MODEL_ID is
 # inherited too, so no test may assume a particular configured model id.
 Application.put_env(:molt, :api_socket, nil)
+# The same goes for the cluster. A clustered node's environment has MOLT_NODE_NAME and MOLT_NODE_PEERS (and may have
+# MOLT_NODE_TICK, MOLT_CLUSTER_*), and a test VM started from it would otherwise be "in a cluster": a Molt.Cluster process
+# running, a promotion lock held by a process. The suite is not in a cluster unless a test puts itself in one (T.with_env).
+# The variables are removed from the VM's own environment, not only from the application's, so that what tests start
+# (peer nodes, kernel/run.sh) does not inherit them either. The promoter also strips them when it starts a VM
+# (`Molt.Promoter.cluster_env_unset/1`), which is what protects kernel/smoke_test.exs and the canary, which this file does not run.
+for {name, _} <- System.get_env(), String.starts_with?(name, ["MOLT_NODE_", "MOLT_CLUSTER_"]), do: System.delete_env(name)
+Application.put_env(:molt, :node_name, nil)
+Application.put_env(:molt, :node_peers, [])
 Application.put_env(:molt, :root, File.cwd!())
 # A failed model call is tried again after attempt² times this many ms (2000 by default), so no test waits for seconds.
 Application.put_env(:molt, :retry_base_ms, 5)
