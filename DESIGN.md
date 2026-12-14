@@ -307,22 +307,37 @@ boundary without giving the node a network.
 Decisions taken, and who builds them:
 
 1. **One molt, not several.** One body and one line of commits for the whole
-   cluster. Body, to do: a promotion is made on one node, and the others fetch
-   the commit, run their own health check and load it; a node that fails the
-   new code lags and reports rather than forcing everyone back.
+   cluster. Built (`Molt.Cluster.Sync`): a promotion is made on one node, under
+   a cluster-wide lock (an Erlang `:global` lock, held by a small process with
+   a lease). Afterwards the commit is offered to every peer as a git bundle;
+   the peer checks it as a promotion is checked (descendant of its own commit,
+   kernel untouched, the frozen smoke test and the unit tests in fresh VMs, no
+   canary since that needs a conversation), fast-forwards, loads, runs its
+   health check and tags `last-good`. A node that fails the new code stays on
+   its old code and the promoting log gets a `peer_promotion` note saying why;
+   nothing is forced back. When a peer connects (and every
+   `MOLT_CLUSTER_SYNC_MS`) the nodes compare commits: the one strictly ahead
+   offers its commits. If each has commits the other lacks, nothing changes
+   and both write one `cluster_diverged` event to the console log, which the
+   owner has to reconcile. `promote` does not wait for the peers.
 2. **One trust domain.** Connected nodes can run code on each other, so every
    machine in the peer list is trusted as much as any other. What a peer can
    reach on this machine is whatever this node's sandbox allows. A machine that
    should be trusted less does not belong in the peer list.
-3. **A log lives on one node.** Body, to do: a log's home is fixed when it is
-   created, by the source that started it, and its loop runs there. Loops on
-   different nodes work together by appending messages to each other's logs.
-   A message from another log carries that log's taint with it.
+3. **A log lives on one node.** A log's loop runs where the log is. Loops on
+   different nodes work together by appending messages to each other's logs
+   (`Molt.Cluster.tell/3`, `ask/4`, `logs/0`). The receiving node sets the
+   source: `node:NAME:LOG` when the sending log is clean, `node-tainted:NAME:LOG`
+   when it has read untrusted content, which taints the receiving log like any
+   untrusted source. `ask` does not return the reply of a tainted log to an
+   eval. (A log's home being fixed by the source that starts it is not built:
+   a log is on the node that first wrote it.)
 4. **Keys and budgets stay per machine.** Each machine runs its own gateway.
 5. **Peers that go quiet.** A peer whose connection closes is noticed at once.
    One that goes silent (a sleeping laptop) is noticed after about
    `MOLT_NODE_TICK` seconds (20 by default; Erlang's own default is 60). Nodes
-   do not reconnect on their own. Body, to do: retry the peer list.
+   do not reconnect on their own; `Molt.Cluster` retries the peer list every
+   `MOLT_CLUSTER_RETRY_MS`.
 
 Two things follow from how distribution works. A function that exists on only
 one node cannot be run on another, so calls between nodes should name a
@@ -478,9 +493,10 @@ recording the reason next to each addition.
 
 Of the sandbox and gateway:
 
-- **The cluster is the kernel's half only.** Nodes can be joined and can call
-  each other, but nothing in the body uses that yet: logs have no home node,
-  promotions stay on the node that made them, and nothing reconnects a peer.
+- **The cluster's body half is tested on one machine only.** The tests use real
+  nodes on the loopback, each with its own checkout. A promotion check on a peer
+  takes as long as a promotion does, and the promoting node waits for the
+  peers only in the background. Nodes on different histories are not merged.
 - **The link has been run on one machine only**, with TCP on the loopback
   standing in for the network between machines. It has not been run between
   real machines, across Erlang versions, or with a laptop asleep for hours.
@@ -554,8 +570,9 @@ Of the body:
    and the rules for crossing back.
 5. External sources such as Slack. Only after step 4.
 6. A cluster of nodes. The kernel's half (the link) is done. The body's half
-   (a home node for each log, promotions that reach every node, reconnecting)
-   is to do.
+   (knowing and reconnecting peers, loops on different nodes talking,
+   promotions that reach every node) is built and tested with real nodes on
+   one machine; it has not been run across real sandboxes and machines.
 
 Questions the running system will answer better than more design: how big the
 kernel really needs to be, how often promotions conflict, and how annoying the

@@ -229,6 +229,8 @@ defmodule Molt.Context do
 
   defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]
   defp message(%{"type" => "code_changed", "body" => body}, _), do: [user(code_changed(body))]
+  # What the cluster did about a promotion on another node or this one (see `Molt.Cluster.Sync`). It never wakes a loop.
+  defp message(%{"type" => "peer_promotion", "body" => %{"text" => text}}, _), do: [user("[the cluster: " <> text <> "]")]
   defp message(%{"type" => "cancelled"}, _), do: [user("[the previous turn was cancelled]")]
   defp message(%{"type" => "error", "body" => body}, _), do: [user("[the previous turn ended with an error: #{body["reason"]}]")]
   # Unknown event types are skipped, so newer writers do not break older readers.

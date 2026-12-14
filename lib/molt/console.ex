@@ -74,6 +74,8 @@ defmodule Molt.Console do
   def render(%{"type" => "queued", "body" => %{"text" => text}}), do: "[queued] " <> indent(text)
   def render(%{"type" => "message", "source" => "console"}), do: nil
   def render(%{"type" => "message", "source" => source, "body" => %{"text" => text}}), do: "[#{source}] " <> indent(text)
+  def render(%{"type" => "peer_promotion", "body" => %{"text" => text}}), do: "[cluster] " <> indent(text)
+  def render(%{"type" => "event", "body" => %{"kind" => "cluster_diverged", "text" => text}}), do: "[cluster] " <> indent(text)
   def render(_), do: nil
 
   defp indent(text), do: String.replace(text, "\n", "\n      ")

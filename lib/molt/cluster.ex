@@ -255,7 +255,10 @@ defmodule Molt.Cluster do
     if cluster?() do
       :net_kernel.monitor_nodes(true)
       send(self(), :connect)
-      {:ok, %{connecting: false}}
+      # Peers connected before this process started (their node came up first) give no nodeup: compare with them now.
+      send(self(), :first_sync)
+      Process.send_after(self(), :sync, Molt.Config.get(:cluster_sync_ms))
+      {:ok, %{connecting: false, syncing: %{}}}
     else
       :ignore
     end
@@ -268,9 +271,44 @@ defmodule Molt.Cluster do
   end
 
   def handle_info(:connected_pass, state), do: {:noreply, %{state | connecting: false}}
-  def handle_info({:nodeup, _node}, state), do: {:noreply, state}
+  # A peer connected: compare commits with it (a node that was away may be behind, or ahead).
+  def handle_info({:nodeup, node}, state), do: {:noreply, sync(state, for(peer <- peers(), node_for(peer) == node, do: peer))}
+
+  def handle_info(:first_sync, state), do: {:noreply, sync(state, connected())}
+
+  def handle_info(:sync, state) do
+    Process.send_after(self(), :sync, Molt.Config.get(:cluster_sync_ms))
+    {:noreply, sync(state, connected())}
+  end
+
+  # A comparison that could not be made (the peer's application is still starting, or is on older code, or the lock was
+  # busy) is tried again soon, besides the periodic one.
+  def handle_info({:sync_done, peer, result}, state) do
+    if match?({:error, _}, result) or result == :lock_timeout, do: Process.send_after(self(), {:resync, peer}, Molt.Config.get(:cluster_retry_ms))
+    {:noreply, state}
+  end
+
+  def handle_info({:resync, peer}, state), do: {:noreply, sync(state, Enum.filter([peer], &(&1 in connected())))}
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
+    {:noreply, %{state | syncing: Map.reject(state.syncing, fn {_peer, r} -> r == ref end)}}
+  end
+
   def handle_info({:nodedown, _node}, state), do: {:noreply, state}
   def handle_info(_other, state), do: {:noreply, state}
+
+  # Compares commits with each peer in a task (a promotion may follow, so not here), one at a time per peer.
+  defp sync(state, peers) do
+    Enum.reduce(peers, state, fn peer, state ->
+      if Map.has_key?(state.syncing, peer) do
+        state
+      else
+        me = self()
+        {:ok, pid} = Task.Supervisor.start_child(Molt.Tasks, fn -> send(me, {:sync_done, peer, Molt.Cluster.Sync.catch_up(peer)}) end)
+        %{state | syncing: Map.put(state.syncing, peer, Process.monitor(pid))}
+      end
+    end)
+  end
 
   # Connecting to a machine that sleeps can take seconds, so it is done in a task, one pass at a time.
   defp connect_missing(%{connecting: true} = state), do: state

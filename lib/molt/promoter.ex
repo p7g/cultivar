@@ -61,10 +61,54 @@ defmodule Molt.Promoter do
     # Set by `Molt.Eval` when this is running inside a turn's eval.
     turn = Process.get(:molt_turn)
 
-    case GenServer.call(__MODULE__, {:promote, Path.expand(path), summary, turn}, :infinity) do
-      {:exec, commit} -> exit({:molt_exec, commit})
-      other -> other
+    # In a cluster, one promotion at a time across the nodes: the lock is taken here, before the promoter process is
+    # asked, so that a node waiting for the lock can still take a commit offered by a peer (`adopt/2`).
+    case Molt.Cluster.Sync.lock() do
+      {:error, :lock_timeout} ->
+        {:error, {:cluster_lock, "another node's promotion held the cluster lock for #{div(Molt.Config.get(:cluster_lock_ms), 1000)}s. Nothing changed; try again later."}}
+
+      {:ok, holder} ->
+        result =
+          try do
+            GenServer.call(__MODULE__, {:promote, Path.expand(path), summary, turn}, :infinity)
+          catch
+            kind, reason ->
+              Molt.Cluster.Sync.release(holder)
+              :erlang.raise(kind, reason, __STACKTRACE__)
+          end
+
+        case result do
+          {:exec, commit} ->
+            offer(commit, turn, holder)
+            exit({:molt_exec, commit})
+
+          {:ok, commit} ->
+            offer(commit, turn, holder)
+            result
+
+          other ->
+            Molt.Cluster.Sync.release(holder)
+            other
+        end
     end
+  end
+
+  # The promotion is done here. The peers are offered the commit in the background, under the same lock.
+  defp offer(commit, turn, holder) do
+    Molt.Cluster.Sync.offer(commit, (turn && turn.log) || "console", holder)
+  catch
+    _, _ -> Molt.Cluster.Sync.release(holder)
+  end
+
+  @doc """
+  Takes a commit another node has promoted, carried in a git bundle file (see `Molt.Cluster.Sync`). It is checked here as a
+  promotion is: a descendant of what this node runs, the kernel untouched, the frozen smoke test and the unit tests in a
+  fresh VM. Then it is fast-forwarded to, loaded and health-checked (rolled back if that fails), and tagged `last-good`.
+  Returns `{:ok, :took}`, `{:ok, :already}` (this node has it or is ahead) or `{:error, reason}`; on an error the old code
+  keeps running. Runs one at a time with this node's own promotions. There is no canary: it needs a conversation.
+  """
+  def adopt(commit, bundle_file) when is_binary(commit) and is_binary(bundle_file) do
+    GenServer.call(__MODULE__, {:adopt, commit, bundle_file}, :infinity)
   end
 
   @window_s 30 * 60
@@ -123,6 +167,70 @@ defmodule Molt.Promoter do
       end
 
     {:reply, result, state}
+  end
+
+  def handle_call({:adopt, commit, file}, _from, state) do
+    result =
+      try do
+        adopt_run(commit, file)
+      catch
+        kind, reason -> {:error, {:promoter_crashed, Exception.format(kind, reason, __STACKTRACE__)}}
+      end
+
+    {:reply, result, state}
+  end
+
+  defp adopt_run(commit, file) do
+    root = Molt.Config.get(:root)
+    path = Path.join([Molt.Config.get(:data_dir), "worktrees", "adopt-" <> Molt.Event.new_id()])
+
+    try do
+      with {:ok, head} <- Molt.Sh.git(root, ["rev-parse", "HEAD"]),
+           {:ok, _} <- Molt.Sh.git(root, ["bundle", "verify", file]),
+           {:ok, _} <- Molt.Sh.git(root, ["fetch", "-q", file, "+refs/molt/offer:refs/molt/incoming"]),
+           {:ok, tip} <- Molt.Sh.git(root, ["rev-parse", "refs/molt/incoming"]),
+           :ok <- if(tip == commit, do: :ok, else: {:error, "the bundle holds #{tip}, not #{commit}"}) do
+        cond do
+          tip == head or match?({:ok, _}, Molt.Sh.git(root, ["merge-base", "--is-ancestor", tip, head])) ->
+            {:ok, :already}
+
+          match?({:error, _}, Molt.Sh.git(root, ["merge-base", "--is-ancestor", head, tip])) ->
+            {:error, :diverged}
+
+          true ->
+            adopt_check_and_load(root, path, head, tip)
+        end
+      else
+        {:error, reason} -> {:error, {:bundle_failed, reason}}
+      end
+    after
+      Molt.Sh.git(root, ["worktree", "remove", "--force", path])
+      File.rm_rf(path)
+    end
+  end
+
+  defp adopt_check_and_load(root, path, head, tip) do
+    with :ok <- kernel_untouched(root, head, tip),
+         {:ok, _} <- worktree_at(root, path, tip),
+         :ok <- passes(path, :smoke_test_failed, ["run", "--no-start", Path.join(root, "kernel/smoke_test.exs")]),
+         :ok <- passes(path, :tests_failed, @unit_tests),
+         :ok <- fast_forward(root, tip),
+         :ok <- load(root, head) do
+      Molt.Sh.git(root, ["tag", "-f", "last-good", tip])
+      {:ok, summary} = Molt.Sh.git(root, ["log", "-1", "--format=%s", tip])
+      File.write(last_promotion(), JSON.encode!(%{"commit" => tip, "summary" => summary, "log" => nil, "at" => System.os_time(:second), "reported" => [], "timings_ms" => %{}, "from_peer" => true}))
+      announce(tip, summary, changed_files(root, head, tip))
+      {:ok, :took}
+    end
+  end
+
+  # A detached worktree of the commit, with this node's compiled code copied in so that checking it does not start from nothing.
+  defp worktree_at(root, path, tip) do
+    with {:ok, out} <- Molt.Sh.git(root, ["worktree", "add", "-q", "--detach", path, tip]) do
+      build = Path.join(root, "_build/test")
+      if File.dir?(build), do: (File.mkdir_p(Path.join(path, "_build")); File.cp_r(build, Path.join(path, "_build/test")))
+      {:ok, out}
+    end
   end
 
   defp run(path, summary, turn) do

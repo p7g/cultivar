@@ -88,6 +88,13 @@ defmodule Molt.Config do
   # The time limit of a plain call to a peer (asking its commit, say), in ms (MOLT_CLUSTER_CALL_MS).
   defp default(:cluster_call_ms), do: int("MOLT_CLUSTER_CALL_MS", 5_000)
 
+  # How long a promotion waits for the cluster-wide promotion lock before failing, in ms (MOLT_CLUSTER_LOCK_MS).
+  defp default(:cluster_lock_ms), do: int("MOLT_CLUSTER_LOCK_MS", 300_000)
+  # How long the promoting node waits for one peer to check and load a commit (smoke test, unit tests, load), in ms (MOLT_CLUSTER_ADOPT_MS).
+  defp default(:cluster_adopt_ms), do: int("MOLT_CLUSTER_ADOPT_MS", 600_000)
+  # How often a node compares its commit with every connected peer's, besides when a peer connects, in ms (MOLT_CLUSTER_SYNC_MS).
+  defp default(:cluster_sync_ms), do: int("MOLT_CLUSTER_SYNC_MS", 60_000)
+
   defp int(var, fallback) do
 
     case System.get_env(var) do

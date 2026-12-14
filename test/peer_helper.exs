@@ -22,14 +22,21 @@ defmodule Peers do
 
   @doc """
   Starts a peer node. Options: `:config` (extra `:molt` application env, a keyword list), `:root` (its checkout),
-  `:start` (false to leave the application stopped). Returns `%{node: _, pid: _, data: _}`.
+  `:start` (false to leave the application stopped), `:code_dir` (see below). Returns `%{node: _, pid: _, data: _}`.
   """
   def start(opts \\ []) do
     start_here()
-    data = Path.join(System.tmp_dir!(), "molt-peer-#{System.unique_integer([:positive])}")
+    data = Path.join(System.tmp_dir!(), "molt-peer-#{System.os_time(:millisecond)}-#{System.unique_integer([:positive])}")
     File.mkdir_p!(data)
-    name = "p#{System.unique_integer([:positive])}"
-    paths = Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)])
+    name = "p#{System.os_time(:millisecond)}x#{System.unique_integer([:positive])}"
+    # `:code_dir` is a checkout with its own compiled molt (`_build/test`): the peer runs that, not this VM's molt.
+    paths =
+      case opts[:code_dir] do
+        nil -> :code.get_path()
+        dir -> Enum.reject(:code.get_path(), &String.contains?(to_string(&1), "/lib/molt/ebin")) ++ [Path.join(dir, "_build/test/lib/molt/ebin")]
+      end
+
+    paths = Enum.flat_map(paths, &["-pa", to_string(&1)])
 
     {:ok, pid, node} =
       :peer.start_link(%{
@@ -37,7 +44,7 @@ defmodule Peers do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: [~c"-setcookie", ~c"molt_test_cookie" | Enum.map(paths, &String.to_charlist/1)],
+        args: [~c"-setcookie", ~c"molt_test_cookie", ~c"-connect_all", ~c"false" | Enum.map(paths, &String.to_charlist/1)],
         wait_boot: 20_000
       })
 
