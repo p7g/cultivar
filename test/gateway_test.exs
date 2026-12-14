@@ -37,6 +37,37 @@ defmodule Molt.GatewayTest do
     assert [%{"status" => 200, "model" => "m", "input_tokens" => 100, "output_tokens" => 20, "cache_creation_input_tokens" => 30, "cache_read_input_tokens" => 50}, _] = usage
   end
 
+  describe "what a model can take" do
+    @info %{"id" => "claude-x", "type" => "model", "display_name" => "X", "max_input_tokens" => 1_000_000, "max_tokens" => 128_000, "capabilities" => %{"batch" => %{"supported" => true}}}
+
+    test "the window and output limit are handed on, nothing else, and it is not a call", ctx do
+      start_gateway(ctx, upstream(200, @info))
+
+      assert {200, body} = get(ctx.socket, "/v1/models/claude-x")
+      assert body == %{"id" => "claude-x", "max_input_tokens" => 1_000_000, "max_tokens" => 128_000}
+      assert_receive {:upstream, head, nil}
+      assert head =~ "GET /v1/models/claude-x "
+      assert head =~ ~r/x-api-key: #{Regex.escape(key())}/i
+      assert {200, %{"calls_this_hour" => 0}} = get(ctx.socket, "/budget")
+    end
+
+    test "it follows the same rules as a call: no credentials from the node, only allowed models", ctx do
+      start_gateway(ctx, upstream(200, @info), [{"MOLT_GATEWAY_MODELS", "claude-x"}])
+
+      assert {400, _} = raw(ctx.socket, "GET /v1/models/claude-x HTTP/1.1\r\nhost: gateway\r\nx-api-key: stolen\r\n\r\n")
+      assert {403, _} = get(ctx.socket, "/v1/models/claude-y")
+      assert {400, %{"error" => %{"message" => "not a model id"}}} = get(ctx.socket, "/v1/models/claude-x/../../v1/messages")
+      assert {404, _} = get(ctx.socket, "/v1/models")
+      refute_receive {:upstream, _, _}, 100
+    end
+
+    test "a model the API does not know is reported as such", ctx do
+      start_gateway(ctx, upstream(404, %{"type" => "error", "error" => %{"type" => "not_found_error", "message" => "model: nope"}}))
+      assert {404, %{"error" => %{"type" => "gateway_error", "message" => message}}} = get(ctx.socket, "/v1/models/nope")
+      assert message =~ "answered 404"
+    end
+  end
+
   describe "the OpenAI-style provider" do
     @openai_key "sk-openai-style-key-held-by-the-gateway"
     @reply %{

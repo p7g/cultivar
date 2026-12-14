@@ -81,6 +81,10 @@ them, by hand.
   them to model calls, and enforces a budget kept on disk where the node cannot
   reach it. It forwards to one fixed address per provider (Anthropic's Messages
   API, and one OpenAI-style Chat Completions API) and serves nothing else.
+  It also answers one question about a model, `GET /v1/models/MODEL`: the
+  context window and output limit the Anthropic API reports for it, and
+  nothing else. The node uses that to decide when a conversation is too long.
+
   It also decides what a model request may contain. A request can ask the
   provider to act for the node: search the web, fetch an address, connect to
   another server, run code, load an image from a URL. The sandbox cannot see
