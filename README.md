@@ -20,8 +20,10 @@ restarts it from the last good commit.
 
 - Elixir 1.18 or later, Erlang/OTP 25 or later, git, bash.
 - For the sandbox: Linux with [bubblewrap](https://github.com/containers/bubblewrap)
-  (`bwrap`). Some distributions restrict the unprivileged user namespaces it
+  (`bwrap`), or macOS, which has its own sandbox (Seatbelt, `sandbox-exec`).
+  Some Linux distributions restrict the unprivileged user namespaces bubblewrap
   relies on; if `bwrap` fails with a permission error, that is the place to look.
+  The macOS sandbox is weaker than the Linux one: see "The sandbox on macOS" below.
 
 ## Run it
 
@@ -77,7 +79,7 @@ Events in a conversation log: `message` and `event` (wake the loop), `queued`
 `cancelled` and `error`; and for context compaction `compact_request`,
 `compacted` and `compact_skipped`. DESIGN.md describes each.
 
-Without a sandbox (macOS, or Linux without bubblewrap):
+Without a sandbox (Linux without bubblewrap):
 
 ```sh
 CULTIVAR_SANDBOX=off kernel/run.sh
@@ -87,6 +89,36 @@ There is no silent fallback. If bubblewrap is missing and you have not said
 `off`, the node is not started. Without the sandbox, the key is still kept out
 of the node's environment, but nothing stops the node from reading the key file
 or using the network.
+
+### The sandbox on macOS
+
+macOS has no bubblewrap, so `kernel/sandbox.sh` runs the node under a Seatbelt
+profile (`kernel/sandbox_macos.sh`) that refuses everything it does not allow.
+The node still cannot read the key or anything else in your home directory,
+connect out (not to the internet, nor to most services on this machine), change
+the kernel, run setuid programs, see or signal other processes, use your
+terminal, or ask a system service to act for it. Where it is weaker than
+bubblewrap:
+
+- **It can listen.** Mix opens a TCP listener on a random loopback port in every
+  run and stops if it cannot, and Seatbelt cannot tell loopback from the other
+  addresses of this machine. So the node can listen on any interface, and a
+  machine on your network could connect to it. To close that, turn on the
+  macOS firewall (System Settings, Network, Firewall) and block incoming
+  connections.
+- **Some loopback ports are open.** The tests a promotion runs start Erlang
+  nodes and stand-ins for the model API, so connecting to `127.0.0.1` is
+  allowed on ports 4369 (epmd) and 47100 to 47199, and in a cluster 9100.
+  Anything else on this machine listening there can be reached.
+- **Paths are not hidden.** Nothing can be read outside the checkout, the system
+  and the toolchain, but the directories above the checkout can be looked up,
+  and the gateway's socket keeps its real path.
+- **Process ids are visible.** The processes behind them cannot be listed, read or signalled.
+- **`/tmp` is shared.** The node is given `data/tmp` instead (`TMPDIR`), which
+  is not emptied when the node restarts.
+- **One system service is reachable:** securityd, through which Erlang reads the
+  system's root certificates. Your own keychains stay closed: their files
+  cannot be opened from inside.
 
 To try it with no model and no key: `CULTIVAR_BACKEND=fake kernel/run.sh`. The
 "model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
@@ -203,7 +235,7 @@ For the kernel (never passed to the node):
 mix test                      # unit tests and the gateway, about 26 seconds on two cores
 mix test --exclude kernel     # what a promotion runs: everything but the gateway's own tests, about 9 seconds
 mix test --only acceptance    # a live node under the watchdog, a few minutes
-mix test --only sandbox       # the full system, sandboxed, trying to get out (Linux)
+mix test --only sandbox       # the full system, sandboxed, trying to get out (Linux or macOS)
 mix test --only cluster       # three sandboxed nodes on this machine as one cluster (Linux)
 ```
 
@@ -244,7 +276,7 @@ The same thing locally, from the checkout:
 
 ```sh
 mix compile --warnings-as-errors && mix test && time mix test --exclude kernel
-mix test --only sandbox       # needs bubblewrap (bwrap) and, on Ubuntu 24.04+,
+mix test --only sandbox       # on Linux, needs bubblewrap (bwrap) and, on Ubuntu 24.04+,
 mix test --only cluster       #   sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 mix test --only acceptance    # no sandbox needed
 ```

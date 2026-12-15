@@ -23,13 +23,35 @@ Application.put_env(:cultivar, :root, File.cwd!())
 Application.put_env(:cultivar, :retry_base_ms, 5)
 {:ok, _} = Application.ensure_all_started(:cultivar)
 
-Code.require_file("gateway_harness.exs", __DIR__)
-Code.require_file("peer_helper.exs", __DIR__)
-
 defmodule T do
   @moduledoc "Helpers shared by the tests."
 
   def log, do: "test:" <> Cultivar.Event.new_id()
+
+  @doc """
+  Listens on a free TCP port of 127.0.0.1 and returns `{:ok, listener}`. Where `CULTIVAR_LOOPBACK_PORTS` is set
+  ("FIRST-LAST", by kernel/sandbox_macos.sh), the port is one of those: the macOS sandbox shares the host's loopback,
+  and lets the node connect to those ports only. Elsewhere it is any free port.
+  """
+  def loopback_listen(opts) do
+    opts = [ip: {127, 0, 0, 1}] ++ opts
+
+    case System.get_env("CULTIVAR_LOOPBACK_PORTS") do
+      nil ->
+        :gen_tcp.listen(0, opts)
+
+      range ->
+        [first, last] = range |> String.split("-") |> Enum.map(&String.to_integer/1)
+
+        # Shuffled, so that suites running at the same time rarely try the same port.
+        Enum.find_value(Enum.shuffle(first..last), {:error, :eaddrinuse}, fn port ->
+          case :gen_tcp.listen(port, opts) do
+            {:error, :eaddrinuse} -> nil
+            result -> result
+          end
+        end)
+    end
+  end
 
   @doc """
   Marks the notices that exist as shown. A console connection shows unseen notices (see `Cultivar.Notices`) after its
@@ -96,6 +118,10 @@ defmodule T do
     end
   end
 end
+
+# After T, which the harness uses.
+Code.require_file("gateway_harness.exs", __DIR__)
+Code.require_file("peer_helper.exs", __DIR__)
 
 ExUnit.after_suite(fn _ ->
   Application.stop(:cultivar)

@@ -119,8 +119,9 @@ them, by hand.
   checked it, encoded again, never the node's own bytes. The lists say what is
   known to be safe, not what is proven safe: a provider could give an allowed
   field a new meaning that reaches outside, and the gateway would not notice.
-- `kernel/sandbox.sh` runs a command inside a bubblewrap container. The node,
-  and everything it starts, runs through it.
+- `kernel/sandbox.sh` runs a command inside a bubblewrap container, or on macOS
+  under a Seatbelt profile (`kernel/sandbox_macos.sh`). The node, and everything
+  it starts, runs through it.
 - `kernel/link.exs` joins nodes on different machines into one cluster while
   each node still has no network (see "A cluster of nodes"). `kernel/node.sh`
   is what the watchdog starts inside the sandbox: the inside half of the link,
@@ -159,9 +160,22 @@ file per peer, and one the node listens on, which only the link uses. The gatewa
 and is not visible inside at all. Data can still leave through the sockets: to
 the model provider in prompts, and to the owner through the console.
 
-The sandbox is bubblewrap, so it exists on Linux only. With `CULTIVAR_SANDBOX=off`
-(on macOS, for example) the key is still kept out of the node's environment,
-but nothing stops the node reading the key file or using the network.
+On Linux the sandbox is bubblewrap. On macOS it is Seatbelt, which refuses by
+path and operation instead of building a separate view of the machine, and is
+weaker in four ways: the node can listen on any address (Mix needs a TCP
+listener, and Seatbelt cannot tell loopback from the other addresses), it can
+connect to loopback ports 4369 and 47100-47199 (for the Erlang nodes and
+model-API stand-ins the tests start) whoever listens there, it can see process ids and look up the
+directories above the checkout, and its scratch space is `data/tmp`, which
+persists. `kernel/sandbox_macos.sh` says why for each. With `CULTIVAR_SANDBOX=off`
+the key is still kept out of the node's environment, but nothing stops the
+node reading the key file or using the network.
+
+Programs on `PATH` are run outside too: the gateway is `elixir` from it, and
+the watchdog runs its commands from inside the checkout. So both sandboxes make
+any part of the checkout that is on `PATH` read-only (a flox or devbox
+environment lives there), and refuse to start when `PATH` has a relative or
+empty entry, which would find programs in the checkout.
 
 The checkout, git history included, belongs to the node. Running git or mix on
 it from outside the sandbox would run whatever the node planted there (hooks,
@@ -372,9 +386,10 @@ boundary without giving the node a network.
 - The node is told its own name and its peers' names, never their addresses.
   It cannot add a peer: the list is in the launcher's environment, outside.
 - The inside half needs loopback addresses beyond 127.0.0.1, which Linux has.
-  Without the sandbox (macOS) they must be added by hand, and the node there has
-  a network of its own, so the peer list is not enforced. A cluster is only as
-  closed as its sandboxes.
+  On macOS they must be added by hand (`sudo ifconfig lo0 alias 127.0.0.2`, and
+  so on), and loopback is the host's, so only one node can run per machine.
+  Without a sandbox the node has a network of its own, so the peer list is not
+  enforced. A cluster is only as closed as its sandboxes.
 - The cluster's shared secret (`~/.cultivar/cookie`) reaches the node as a file,
   never on a command line. It is not what keeps strangers out. The peer list,
   and the access rules of the network between the machines, are.

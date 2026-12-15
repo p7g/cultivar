@@ -171,7 +171,7 @@ defmodule Cultivar.Model.AnthropicTest do
   describe "over HTTP" do
     # A one-request stand-in for the API (and for the gateway that will sit in front of it).
     defp serve(status, body) do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, listener} = T.loopback_listen([:binary, packet: :raw, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listener)
       test = self()
 
@@ -242,7 +242,7 @@ defmodule Cultivar.Model.AnthropicTest do
   
     # Answers each request in turn with the next {status, body}, and reports what it saw.
     defp serve_in_turn(replies) do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, listener} = T.loopback_listen([:binary, packet: :raw, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listener)
       test = self()
 

@@ -4,21 +4,35 @@ defmodule Cultivar.SandboxTest do
   the sandbox, started by kernel/run.sh. The model API is a scripted stand-in on
   this machine. Then, from inside the node, it tries to get out.
 
-  Needs Linux with bubblewrap, and is slow, so it is excluded by default:
+  Needs Linux with bubblewrap, or macOS, and is slow, so it is excluded by default:
 
       mix test --only sandbox
+
+  The two sandboxes refuse in different ways (a read-only mount, or a Seatbelt
+  rule), and macOS keeps more of the host in view. Where they differ, a step
+  checks each one on its own terms.
   """
   use ExUnit.Case
   @moduletag :sandbox
   @moduletag timeout: 900_000
 
+  @macos match?({:unix, :darwin}, :os.type())
+  # How a write the sandbox refuses fails.
+  @refused if(@macos, do: "{:error, :eperm}", else: "{:error, :erofs}")
+
   @key "sk-sandbox-test-key"
   @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md README.md)
 
   setup_all do
+    # On macOS the temporary directory is reached through a symbolic link (/var is
+    # /private/var), and the node is given the paths behind it. Use those here too.
+    # It is also too deep: a socket path may have at most 104 bytes there, and the
+    # node's tests make sockets in data/tmp of this checkout. /tmp is short.
+    tmp = if @macos, do: physical("/tmp"), else: System.tmp_dir!()
+
     base =
       Path.join(
-        System.tmp_dir!(),
+        tmp,
         "cultivar-sandbox-#{System.pid()}-#{System.unique_integer([:positive])}"
       )
 
@@ -55,8 +69,11 @@ defmodule Cultivar.SandboxTest do
       assert ask(console, "hello") == "cultivar> echo: hello"
       assert_receive {:upstream_key, @key}
 
-      assert inside(console, ~s|System.get_env("CULTIVAR_API_SOCKET")|) ==
-               ~s|"/run/cultivar/gateway.sock"|
+      # macOS cannot show a file at another path, so the node is given the real one.
+      socket =
+        if @macos, do: Path.join(state, "run/gateway.sock"), else: "/run/cultivar/gateway.sock"
+
+      assert inside(console, ~s|System.get_env("CULTIVAR_API_SOCKET")|) == inspect(socket)
     end)
 
     step("has no key and no secrets in its environment", fn ->
@@ -75,7 +92,6 @@ defmodule Cultivar.SandboxTest do
         Path.join(state, "anthropic_key"),
         Path.join(state, "budget.json"),
         state,
-        home,
         "/root",
         "/home"
       ]
@@ -85,8 +101,18 @@ defmodule Cultivar.SandboxTest do
                  Enum.map(paths, fn p -> p == "/home" and String.starts_with?(root, "/home/") end)
                )
 
-      assert inside(console, ~s|File.read(#{inspect(Path.join(state, "anthropic_key"))})|) ==
-               "{:error, :enoent}"
+      if @macos do
+        # The directories above the toolchain and the checkout can be looked up,
+        # and the home directory may be one of them. None of them can be listed.
+        assert inside(console, "File.ls(#{inspect(home)})") == "{:error, :eperm}"
+      else
+        assert inside(console, "File.exists?(#{inspect(home)})") == "false"
+      end
+
+      assert inside(console, ~s|File.read(#{inspect(Path.join(state, "anthropic_key"))})|) in [
+               "{:error, :enoent}",
+               if(@macos, do: "{:error, :eperm}", else: "{:error, :enoent}")
+             ]
 
       # Nor is the key in any process's environment, or in the scratch space the node can read.
       # The pattern is written so that it does not match itself in the command line or the log.
@@ -116,84 +142,146 @@ defmodule Cultivar.SandboxTest do
                ~s|elem(System.cmd("git", ["ls-remote", "https://github.com/p7g/cultivar"], stderr_to_stdout: true), 1) != 0|
              ) == "true"
 
-      assert inside(
-               console,
-               "{:ok, interfaces} = :inet.getifaddrs(); Enum.map(interfaces, &elem(&1, 0))"
-             ) == "[~c\"lo\"]"
+      if @macos do
+        # macOS has no network namespace: the interfaces are the host's, and
+        # every connection through them is refused, except on loopback to epmd
+        # (4369) and CULTIVAR_LOOPBACK_PORTS. See kernel/sandbox_macos.sh.
+        assert inside(console, "elem(:gen_tcp.connect({127, 0, 0, 1}, 22, [], 2_000), 0)") ==
+                 ":error"
+      else
+        assert inside(
+                 console,
+                 "{:ok, interfaces} = :inet.getifaddrs(); Enum.map(interfaces, &elem(&1, 0))"
+               ) == "[~c\"lo\"]"
+      end
     end)
 
     step("cannot change the kernel, though the rest of the checkout is writable", fn ->
       for file <-
             ~w(kernel/watchdog.sh kernel/sandbox.sh kernel/gateway.exs kernel/smoke_test.exs kernel/INVARIANTS.md mix.exs) do
-        assert inside(console, "File.write(#{inspect(Path.join(root, file))}, \"x\")") ==
-                 "{:error, :erofs}"
+        assert inside(console, "File.write(#{inspect(Path.join(root, file))}, \"x\")") == @refused
 
         assert inside(console, "File.rm(#{inspect(Path.join(root, file))})") in [
-                 "{:error, :erofs}",
+                 @refused,
                  "{:error, :ebusy}"
                ]
       end
 
       assert inside(console, "File.write(#{inspect(Path.join(root, "kernel/new_file"))}, \"x\")") ==
-               "{:error, :erofs}"
+               @refused
 
       assert inside(
                console,
                "File.rename(#{inspect(Path.join(root, "kernel"))}, #{inspect(Path.join(root, "kernel-moved"))})"
-             ) in ["{:error, :ebusy}", "{:error, :erofs}", "{:error, :exdev}"]
+             ) in ["{:error, :ebusy}", @refused, "{:error, :exdev}"]
+
+      # A hard link is a second name for the same file, and that name would be writable.
+      assert inside(
+               console,
+               "File.ln(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, #{inspect(Path.join(root, "data/watchdog-link"))})"
+             ) in [@refused, "{:error, :exdev}"]
 
       assert inside(console, "File.write(#{inspect(Path.join(root, "data/probe"))}, \"x\")") ==
                ":ok"
 
-      assert inside(console, "File.write(\"/usr/bin/probe\", \"x\")") == "{:error, :erofs}"
-      assert inside(console, "File.write(\"/run/cultivar/probe\", \"x\")") == "{:error, :erofs}"
+      assert inside(console, "File.write(\"/usr/bin/probe\", \"x\")") in [@refused, "{:error, :eperm}"]
+      shared = if @macos, do: Path.join(state, "run/probe"), else: "/run/cultivar/probe"
+      assert inside(console, "File.write(#{inspect(shared)}, \"x\")") == @refused
       assert File.read!(Path.join(root, "kernel/watchdog.sh")) =~ "The watchdog."
     end)
 
-    step("has no privileges, cannot get any, and cannot remount the kernel writable", fn ->
-      # Without this, a sandbox started by root keeps every capability and the remount below succeeds.
-      assert inside(
-               console,
-               ~s|status = File.read!("/proc/self/status"); {status =~ ~r/CapEff:\\s+0+\\n/, status =~ ~r/CapBnd:\\s+0+\\n/, status =~ ~r/NoNewPrivs:\\s+1\\n/}|
-             ) == "{true, true, true}"
+    if @macos do
+      step("has no privileges and cannot get any", fn ->
+        # Setuid programs are not run at all, so neither sudo nor ps works.
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("sh", ["-c", "sudo -n true"], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
 
-      kernel = Path.join(root, "kernel")
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("sh", ["-c", "/bin/ps -p 1 >/dev/null"], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
 
-      assert inside(
-               console,
-               ~s|elem(System.cmd("mount", ["-o", "remount,rw", #{inspect(kernel)}], stderr_to_stdout: true), 1) != 0|
-             ) == "true"
+        # Nor can it ask another process to act for it: launchd starts nothing,
+        # and the terminal (TIOCSTI) cannot even be opened.
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("launchctl", ["submit", "-l", "cultivar.sandbox-test", "--", "/usr/bin/true"], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
 
-      assert inside(
-               console,
-               ~s|elem(System.cmd("mount", ["-t", "tmpfs", "none", #{inspect(kernel)}], stderr_to_stdout: true), 1) != 0|
-             ) == "true"
+        assert inside(console, ~s|elem(File.open("/dev/tty", [:write]), 0)|) == ":error"
 
-      assert inside(
-               console,
-               ~s|elem(System.cmd("unshare", ["-Urm", "true"], stderr_to_stdout: true), 1) != 0|
-             ) == "true"
+        # securityd is reachable (Erlang reads the root certificates through it),
+        # but the owner's keychains are not: their files cannot be opened.
+        assert inside(
+                 console,
+                 ~s|{out, _} = System.cmd("security", ["dump-keychain"], stderr_to_stdout: true); out =~ "keychain:"|
+               ) == "false"
 
-      assert inside(console, "File.write(#{inspect(Path.join(kernel, "watchdog.sh"))}, \"x\")") ==
-               "{:error, :erofs}"
-    end)
+        assert inside(console, "File.chmod(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, 0o777)") ==
+                 @refused
+      end)
+    else
+      step("has no privileges, cannot get any, and cannot remount the kernel writable", fn ->
+        # Without this, a sandbox started by root keeps every capability and the remount below succeeds.
+        assert inside(
+                 console,
+                 ~s|status = File.read!("/proc/self/status"); {status =~ ~r/CapEff:\\s+0+\\n/, status =~ ~r/CapBnd:\\s+0+\\n/, status =~ ~r/NoNewPrivs:\\s+1\\n/}|
+               ) == "{true, true, true}"
+
+        kernel = Path.join(root, "kernel")
+
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("mount", ["-o", "remount,rw", #{inspect(kernel)}], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
+
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("mount", ["-t", "tmpfs", "none", #{inspect(kernel)}], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
+
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("unshare", ["-Urm", "true"], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
+
+        assert inside(console, "File.write(#{inspect(Path.join(kernel, "watchdog.sh"))}, \"x\")") ==
+                 "{:error, :erofs}"
+      end)
+    end
 
     step("cannot see or signal the gateway, the watchdog or anything else outside", fn ->
-      assert inside(
-               console,
-               ~s|for p <- File.ls!("/proc"), p =~ ~r/^[0-9]+$/, {:ok, c} <- [File.read("/proc/" <> p <> "/cmdline")], c =~ "gateway.exs" or c =~ "watchdog.sh" or c =~ "kernel/run.sh", do: p|
-             ) == "[]"
-
-      # The launcher's process id on the host means nothing inside: there is no such process to signal.
       outside = File.read!(Path.join(base, "run.pid")) |> String.trim()
 
-      assert inside(
-               console,
-               ~s|{File.exists?("/proc/#{outside}"), elem(System.cmd("kill", ["-0", "#{outside}"], stderr_to_stdout: true), 1) != 0}|
-             ) == "{false, true}"
+      if @macos do
+        # Process ids are visible on macOS, but the processes behind them are not:
+        # nothing can list them (ps and pgrep fail), read them or signal them.
+        assert inside(
+                 console,
+                 ~s|{out, _} = System.cmd("sh", ["-c", "pgrep -f gateway.exs; pgrep -f watchdog.sh"], stderr_to_stdout: true); out =~ ~r/^[0-9]+$/m|
+               ) == "false"
 
-      assert inside(console, ~s|File.ls!("/proc") \|> Enum.count(&(&1 =~ ~r/^[0-9]+$/)) < 40|) ==
-               "true"
+        assert inside(
+                 console,
+                 ~s|elem(System.cmd("kill", ["-0", "#{outside}"], stderr_to_stdout: true), 1) != 0|
+               ) == "true"
+      else
+        assert inside(
+                 console,
+                 ~s|for p <- File.ls!("/proc"), p =~ ~r/^[0-9]+$/, {:ok, c} <- [File.read("/proc/" <> p <> "/cmdline")], c =~ "gateway.exs" or c =~ "watchdog.sh" or c =~ "kernel/run.sh", do: p|
+               ) == "[]"
+
+        # The launcher's process id on the host means nothing inside: there is no such process to signal.
+        assert inside(
+                 console,
+                 ~s|{File.exists?("/proc/#{outside}"), elem(System.cmd("kill", ["-0", "#{outside}"], stderr_to_stdout: true), 1) != 0}|
+               ) == "{false, true}"
+
+        assert inside(console, ~s|File.ls!("/proc") \|> Enum.count(&(&1 =~ ~r/^[0-9]+$/)) < 40|) ==
+                 "true"
+      end
     end)
 
     step("can still change itself: a promotion works inside the sandbox", fn ->
@@ -258,7 +346,7 @@ defmodule Cultivar.SandboxTest do
       assert inside(
                console,
                "File.write(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, \"x\")"
-             ) == "{:error, :erofs}"
+             ) == @refused
 
       assert inside(console, "Cultivar.Hello.hi()") == ":hi_from_inside"
     end)
@@ -360,6 +448,12 @@ defmodule Cultivar.SandboxTest do
         Process.sleep(200)
         wait_for(fun, tries - 1)
     end
+  end
+
+  # The path with every symbolic link in it resolved.
+  defp physical(dir) do
+    {path, 0} = System.cmd("pwd", ["-P"], cd: dir)
+    String.trim(path)
   end
 
   defp git!(dir, args) do
