@@ -301,3 +301,7 @@ lib/cultivar/   the body: everything the agent can rewrite.
 priv/       the system prompt.
 test/       unit, acceptance and sandbox tests.
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
