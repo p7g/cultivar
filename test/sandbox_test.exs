@@ -48,7 +48,11 @@ defmodule Cultivar.SandboxTest do
     state: state
   } do
     upstream = start_upstream()
-    start(base, root, state, upstream)
+    # Secrets given CULTIVAR_ names, made at run time so that they are nowhere in the checkout (this file is copied into it).
+    api_key = "sk-" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+    imap = "imap-" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+    extra = [{"CULTIVAR_API_KEY", api_key}, {"CULTIVAR_IMAP_PASSWORD", imap}, {"CULTIVAR_CLUSTER_SYNC_MS", "123456"}]
+    start(base, root, state, upstream, extra)
     console = connect(root, 240_000)
 
     step("answers through the gateway, which adds the key", fn ->
@@ -66,6 +70,23 @@ defmodule Cultivar.SandboxTest do
              ) == "[]"
 
       assert inside(console, ~s|System.get_env("HOME")|) == inspect(Path.join(root, "data/home"))
+    end)
+
+    step("gets only the CULTIVAR_* settings it reads: not a key or a password given a CULTIVAR_ name", fn ->
+      # CULTIVAR_CLUSTER_SYNC_MS is one the node reads; it used to be kept out with the rest of CULTIVAR_CLUSTER_*.
+      names = ~w(CULTIVAR_API_KEY CULTIVAR_IMAP_PASSWORD CULTIVAR_CLUSTER_SYNC_MS)
+      assert inside(console, "for n <- #{inspect(names)}, do: System.get_env(n)") == inspect([nil, nil, "123456"])
+
+      # Not in any process's environment or command line either, bwrap's own (process 1 inside) included. Nor are the
+      # settings of the parts outside, such as where the gateway's state is.
+      assert inside(console, ~s|{out, _} = System.cmd("sh", ["-c", "grep -ls 'CULTIVAR_[S]TATE=' /proc/*/environ 2>/dev/null"]); out|) == ~s|""|
+
+      for secret <- [api_key, imap] do
+        pattern = String.replace_suffix(secret, String.last(secret), "[#{String.last(secret)}]")
+
+        assert inside(console, ~s|{out, _} = System.cmd("sh", ["-c", "grep -rls '#{pattern}' /proc/*/environ /proc/*/cmdline 2>/dev/null"]); out|) ==
+                 ~s|""|
+      end
     end)
 
     step("cannot see the key, the gateway's state or the real home directory", fn ->
@@ -263,6 +284,25 @@ defmodule Cultivar.SandboxTest do
       assert inside(console, "Cultivar.Hello.hi()") == ":hi_from_inside"
     end)
 
+    step("keeps the gateway's crash dump, which holds the key, out of the checkout", fn ->
+      gateway = fn -> beam_pids(Path.join(root, "kernel/gateway.exs")) end
+      [pid] = gateway.()
+      assert File.read_link!("/proc/#{pid}/cwd") == state
+      started = fn -> state |> Path.join("gateway.log") |> File.read!() |> String.split("listening on") |> length() end
+      before = started.()
+
+      # SIGUSR1 makes the VM write a crash dump and stop, as an abort (out of memory, say) would.
+      System.cmd("kill", ["-USR1", pid])
+      dump = Path.join(state, "gateway_crash.dump")
+      wait_for(fn -> File.exists?(dump) and gateway.() not in [[], [pid]] and started.() > before end, 300)
+      refute File.exists?(Path.join(root, "erl_crash.dump"))
+      assert Path.wildcard(Path.join(root, "**/*crash.dump"), match_dot: true) == []
+
+      # run.sh started it again, and model calls go through.
+      console = connect(root, 60_000)
+      assert ask(console, "after the gateway's crash") == "cultivar> echo: after the gateway's crash"
+    end)
+
     step("stops cleanly, leaving nothing running", fn ->
       stop(base)
 
@@ -277,6 +317,13 @@ defmodule Cultivar.SandboxTest do
   end
 
   # -- helpers ---------------------------------------------------------------
+
+  # The pids of the VMs (beam.smp, not the shell wrappers around them) whose command line names `script`.
+  defp beam_pids(script) do
+    {out, _} = System.cmd("pgrep", ["-f", script])
+
+    for pid <- String.split(out), File.read("/proc/#{pid}/comm") == {:ok, "beam.smp\n"}, do: pid
+  end
 
   defp step(name, fun) do
     started = System.monotonic_time(:millisecond)
@@ -367,8 +414,8 @@ defmodule Cultivar.SandboxTest do
     String.trim(output)
   end
 
-  defp start(base, root, state, upstream) do
-    env = [
+  defp start(base, root, state, upstream, extra) do
+    env = extra ++ [
       {"CULTIVAR_STATE", state},
       {"CULTIVAR_GATEWAY_UPSTREAM", upstream},
       {"CULTIVAR_HEARTBEAT_MS", "500"},

@@ -12,7 +12,8 @@
 #     .github/, which are read-only. That makes the kernel boundary real, not a convention.
 #   - no home directory and no gateway state, so no keys or other secrets.
 #     Only system directories and the toolchain are visible, read-only.
-#   - a clean environment: only PATH, the locale and CULTIVAR_* settings get in.
+#   - a clean environment: only PATH, the locale and the CULTIVAR_* settings the
+#     node reads (node_settings below) get in. Any other CULTIVAR_* name stays out.
 #
 # Usage: kernel/sandbox.sh COMMAND [ARGS...]
 #
@@ -102,9 +103,34 @@ args+=(--clearenv --setenv PATH "$PATH" --setenv HOME "$CULTIVAR_DATA/home" --se
 for name in TERM MIX_ENV ELIXIR_ERL_OPTIONS; do
   [ -n "${!name:-}" ] && args+=(--setenv "$name" "${!name}")
 done
+# CULTIVAR_* settings get in only if they are listed here: the ones the node reads (lib/cultivar/config.ex, and
+# kernel/node.sh for NODE_TICK). Anything else stays outside, so a key, a password or the addresses of the cluster's
+# peers cannot get in by being given a CULTIVAR_ name. A setting the node starts to read has to be added here by the
+# owner; test/sandbox_env_test.exs fails a promotion that reads one that is not listed, so it is never dropped unnoticed.
+# CULTIVAR_API_SOCKET, CULTIVAR_NODE_LINK_DIR and CULTIVAR_NODE_COOKIE_FILE are set further down, as paths inside.
+node_settings=(
+  ROOT DATA BACKEND MODEL_ID API_BASE CACHE_TTL CONTEXT_WINDOW WINDOW_RETRY_MS
+  COMPACT_AT COMPACT_KEEP_TOKENS COMPACT_SUMMARY_BUDGET_TOKENS IDLE_COMPACT IDLE_COMPACT_FLOOR_TOKENS IDLE_COMPACT_MARGIN_MS
+  CONSOLE_PORT CONSOLE_SOCKET EVAL_MAX_HEAP_MB EVAL_TIMEOUT_MS HEARTBEAT_MS SUBPROCESS_TIMEOUT_MS RETRY_BASE_MS
+  MAX_CALLS_PER_HOUR MAX_OUTPUT_TOKENS MAX_STEPS_PER_TURN
+  NODE_NAME NODE_PEERS NODE_TICK CLUSTER_RETRY_MS CLUSTER_CALL_MS CLUSTER_LOCK_MS CLUSTER_ADOPT_MS CLUSTER_SYNC_MS
+)
+dropped=()
 for name in $(compgen -e CULTIVAR_); do
-  case "$name" in CULTIVAR_STATE | CULTIVAR_GATEWAY_* | CULTIVAR_CLUSTER_* | CULTIVAR_SANDBOX* | CULTIVAR_API_SOCKET | CULTIVAR_NODE_LINK_DIR | CULTIVAR_NODE_COOKIE_FILE) ;; *) args+=(--setenv "$name" "${!name}") ;; esac
+  case " ${node_settings[*]} " in
+    *" ${name#CULTIVAR_} "*) args+=(--setenv "$name" "${!name}") ;;
+    *)
+      case "$name" in
+        # Settings of the parts outside (and the ones set further down): expected here, and not worth a word.
+        CULTIVAR_STATE | CULTIVAR_GATEWAY_* | CULTIVAR_CLUSTER_NAME | CULTIVAR_CLUSTER_LISTEN | CULTIVAR_CLUSTER_PEERS | CULTIVAR_SANDBOX* | CULTIVAR_WATCHDOG_* | CULTIVAR_TEST_* | CULTIVAR_API_SOCKET | CULTIVAR_NODE_LINK_DIR | CULTIVAR_NODE_COOKIE_FILE) ;;
+        *) dropped+=("$name") ;;
+      esac
+      ;;
+  esac
 done
+if [ ${#dropped[@]} -gt 0 ]; then
+  echo "sandbox: not passed inside, since the node does not read them (see node_settings in kernel/sandbox.sh): ${dropped[*]}" >&2
+fi
 
 # The gateway's socket, shown at a fixed place inside.
 shared=""
@@ -131,4 +157,8 @@ if [ -n "${CULTIVAR_NODE_COOKIE_FILE:-}" ]; then
   args+=(--ro-bind "$CULTIVAR_NODE_COOKIE_FILE" /run/cultivar-cookie --setenv CULTIVAR_NODE_COOKIE_FILE /run/cultivar-cookie)
 fi
 
-exec bwrap "${args[@]}" --chdir "$ROOT" -- "$@"
+# bwrap itself starts with an empty environment. The node's comes from --clearenv and --setenv above, but bwrap's own
+# process stays alive as process 1 inside the sandbox, and its environment can be read there (/proc/1/environ): left
+# as it is, everything given to this script (the parts outside's settings, the cluster's addresses, anything with a
+# CULTIVAR_ name) would be readable by the node.
+exec env -i "$(command -v bwrap)" "${args[@]}" --chdir "$ROOT" -- "$@"

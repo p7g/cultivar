@@ -34,6 +34,9 @@ fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export CULTIVAR_STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
+# Made absolute: the check below must see where it really is (a relative path inside the checkout would pass it),
+# and the gateway and the link run from it.
+case "$CULTIVAR_STATE" in /*) ;; *) CULTIVAR_STATE="$PWD/$CULTIVAR_STATE" ;; esac
 export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
 export CULTIVAR_CONSOLE_SOCKET="${CULTIVAR_CONSOLE_SOCKET:-$CULTIVAR_DATA/console.sock}"
 export CULTIVAR_CONSOLE_PORT="${CULTIVAR_CONSOLE_PORT:-0}"
@@ -64,9 +67,12 @@ if [ "${CULTIVAR_BACKEND:-anthropic}" != "fake" ]; then
   socket="$CULTIVAR_STATE/run/gateway.sock"
   rm -f "$socket"
   # Restarted if it ever exits. Its budget counters are on disk, so nothing is lost.
+  # It runs from the state directory, and a crash dump goes there: the VM holds the keys, so a dump (written to the
+  # working directory by default, which may be the checkout) would hand them to the node.
   (
+    cd "$CULTIVAR_STATE" || exit 1
     while true; do
-      CULTIVAR_GATEWAY_LISTEN="unix:$socket" elixir "$ROOT/kernel/gateway.exs" >>"$CULTIVAR_STATE/gateway.log" 2>&1
+      ERL_CRASH_DUMP="$CULTIVAR_STATE/gateway_crash.dump" CULTIVAR_GATEWAY_LISTEN="unix:$socket" elixir "$ROOT/kernel/gateway.exs" >>"$CULTIVAR_STATE/gateway.log" 2>&1
       [ $? -eq 1 ] && [ ! -S "$socket" ] && exit 1
       sleep 2
     done
@@ -95,9 +101,11 @@ if [ -n "${CULTIVAR_CLUSTER_NAME:-}" ]; then
   rm -f "$CULTIVAR_STATE"/run/peer-*.sock
   started="run $$ $(date +%s)"
   echo "$started" >>"$CULTIVAR_STATE/link.log"
+  # From the state directory, with its crash dump there, like the gateway.
   (
+    cd "$CULTIVAR_STATE" || exit 1
     while true; do
-      elixir "$ROOT/kernel/link.exs" outside >>"$CULTIVAR_STATE/link.log" 2>&1 && true
+      ERL_CRASH_DUMP="$CULTIVAR_STATE/link_crash.dump" elixir "$ROOT/kernel/link.exs" outside >>"$CULTIVAR_STATE/link.log" 2>&1 && true
       [ $? -eq 2 ] && exit 2
       sleep 2
     done

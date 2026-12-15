@@ -136,7 +136,7 @@ from one node to the rest.
 
 | Place | What | Who can touch it |
 | --- | --- | --- |
-| `~/.cultivar/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
+| `~/.cultivar/` | the key, budget counters, usage log, gateway log, and a crash dump if the gateway's VM ever aborts (`gateway_crash.dump`, which holds the key); in a cluster, the shared secret, the link's log and `link_crash.dump` | you, the gateway and the link |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
 | `kernel/`, `mix.exs`, `.github/` | gateway, sandbox, watchdog, smoke test, invariants, CI | you; read-only to the node |
 | everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
@@ -148,14 +148,15 @@ left hooks or code for those tools to run as you. Use
 
 ## Settings
 
-For the node (passed into the sandbox):
+For the node. Only the settings `kernel/sandbox.sh` lists (`node_settings`) are passed into the sandbox; any
+other `CULTIVAR_*` variable stays outside, and the sandbox says on its error output which ones it left out:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `CULTIVAR_BACKEND` | `anthropic` | `anthropic`, `openai` (APIs that follow OpenAI's Chat Completions, such as DeepSeek) or `fake` |
 | `CULTIVAR_MODEL_ID` | `claude-sonnet-5-5` | model to call; for DeepSeek, `deepseek-flash` |
 | `CULTIVAR_API_BASE` | `https://api.anthropic.com`, or `https://api.openai.com/v1` with the `openai` backend | where to connect when there is no gateway |
-| `CULTIVAR_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
+| `CULTIVAR_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway, and never passed into the sandbox: it works only with `CULTIVAR_SANDBOX=off` |
 | `CULTIVAR_DATA` | `<checkout>/data` | data directory |
 | `CULTIVAR_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
 | `CULTIVAR_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A number of tokens is the threshold, except that it is never above 90% of a window that is known (so with the default and no window known it is 300000; a "prompt is too long" error compacts with a reduced request, and one that states the maximum teaches the window). A share is taken of the window, and only a share with an unknown window falls back to 100000 tokens, logged once per model. `/context` shows the figures. Replaces `CULTIVAR_COMPACT_AT_TOKENS`, which is no longer read |

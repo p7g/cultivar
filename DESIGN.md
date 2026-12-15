@@ -150,13 +150,17 @@ them, by hand.
 ```
 
 Inside, there is no network, no view of other processes, no home directory, no
-capabilities, and a clean environment. The checkout is writable except for the
+capabilities, and a clean environment: only the `CULTIVAR_*` settings the node
+reads are let in, by name, and bubblewrap itself starts with an empty
+environment, because its own process is visible inside. The checkout is writable except for the
 kernel. For scratch work the node has a private `/tmp` (memory only, emptied
 whenever the node restarts) and `data/home` as its home directory. Two socket files are the only ways across: the gateway's, for model
 calls, and the console's, for the owner. In a cluster there is also one socket
 file per peer, and one the node listens on, which only the link uses. The gateway's state directory
 (`~/.cultivar` by default) holds the key, the budget counters and the usage log,
-and is not visible inside at all. Data can still leave through the sockets: to
+and is not visible inside at all. The gateway and the link run from it, so a
+crash dump of their VMs, which would hold the key, is written there and not into
+the checkout. Data can still leave through the sockets: to
 the model provider in prompts, and to the owner through the console.
 
 The sandbox is bubblewrap, so it exists on Linux only. With `CULTIVAR_SANDBOX=off`
