@@ -183,7 +183,7 @@ defmodule Cultivar.Model.OpenAITest do
 
   describe "over HTTP" do
     defp serve(status, body) do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, listener} = T.loopback_listen([:binary, packet: :raw, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listener)
       test = self()
 
@@ -198,7 +198,7 @@ defmodule Cultivar.Model.OpenAITest do
 
     # Serves one connection per `{status, body}`, in order, and reports each request.
     defp serve_each(turns) do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, listener} = T.loopback_listen([:binary, packet: :raw, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listener)
       test = self()
 

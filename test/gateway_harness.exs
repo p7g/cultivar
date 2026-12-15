@@ -80,7 +80,7 @@ defmodule Cultivar.GatewayHarness do
 
   # A stand-in for the model API that answers every request the same way and reports what it saw.
   def upstream(status, reply) do
-    {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: :raw, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+    {:ok, listener} = T.loopback_listen([:binary, packet: :raw, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listener)
     test = self()
     spawn_link(fn -> upstream_loop(listener, test, status, JSON.encode!(reply)) end)

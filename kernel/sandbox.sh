@@ -10,6 +10,7 @@
 #   - no view of other processes, so nothing outside can be signalled or read.
 #   - the checkout is writable, except kernel/, mix.exs, mix.lock, deps/ and
 #     .github/, which are read-only. That makes the kernel boundary real, not a convention.
+#     So is any part of the checkout that is on PATH.
 #   - no home directory and no gateway state, so no keys or other secrets.
 #     Only system directories and the toolchain are visible, read-only.
 #   - a clean environment: only PATH, the locale and CULTIVAR_* settings get in.
@@ -35,6 +36,11 @@ mkdir -p "$CULTIVAR_DATA"
 
 if [ "${CULTIVAR_SANDBOX:-on}" = "off" ]; then
   exec "$@"
+fi
+
+# macOS has no bubblewrap. Its sandbox is Seatbelt, in a file of its own.
+if [ "$(uname -s)" = "Darwin" ]; then
+  exec "$ROOT/kernel/sandbox_macos.sh" "$@"
 fi
 
 if ! command -v bwrap >/dev/null 2>&1; then
@@ -84,6 +90,33 @@ for tool in erl elixir mix git; do
   done
 done
 
+# PATH is also used outside: the gateway and the watchdog run commands from it
+# (elixir, date, sleep, ...), and the watchdog runs in the checkout. If the node
+# could put a program in a directory on PATH, it would run outside. So a
+# relative entry, which would be looked up in the checkout, is refused, and any
+# part of the checkout that is on PATH (a flox or devbox environment, say) is
+# mounted read-only below. That is checked on the path as written as well as
+# the path behind it, since its links lead out of the checkout.
+ROOT_REAL="$(cd -P "$ROOT" && pwd -P)"
+on_path=()
+case "$PATH" in *::* | :* | *:) echo "sandbox: PATH has an empty entry, which outside the sandbox finds programs in the checkout. Remove it." >&2; exit 1 ;; esac
+IFS=':' read -r -a entries <<<"$PATH"
+for entry in "${entries[@]}"; do
+  case "$entry" in
+    /*) ;;
+    *) echo "sandbox: PATH has a relative entry (\"$entry\"), which outside the sandbox finds programs in the checkout. Remove it." >&2; exit 1 ;;
+  esac
+  for dir in "$entry" "$( [ -d "$entry" ] && cd -P "$entry" && pwd -P)"; do
+    case "$dir" in
+      "$ROOT" | "$ROOT_REAL") echo "sandbox: the checkout itself is on PATH, so outside the sandbox programs are found in it. Remove it." >&2; exit 1 ;;
+      "$ROOT"/?*) rest="${dir#"$ROOT"/}" ;;
+      "$ROOT_REAL"/?*) rest="${dir#"$ROOT_REAL"/}" ;;
+      *) continue ;;
+    esac
+    on_path+=("${rest%%/*}")
+  done
+done
+
 IFS=':' read -r -a extra <<<"${CULTIVAR_SANDBOX_RO:-}"
 for dir in "${extra[@]}"; do
   [ -n "$dir" ] && [ -e "$dir" ] && args+=(--ro-bind "$dir" "$dir")
@@ -94,6 +127,12 @@ args+=(--bind "$ROOT" "$ROOT")
 case "$CULTIVAR_DATA/" in "$ROOT"/*) ;; *) args+=(--bind "$CULTIVAR_DATA" "$CULTIVAR_DATA") ;; esac
 for item in kernel mix.exs mix.lock deps .github; do
   [ -e "$ROOT/$item" ] && args+=(--ro-bind "$ROOT/$item" "$ROOT/$item")
+done
+# A part of the checkout on PATH that does not exist yet must not be made inside
+# either, so it is made now, read-only, before the node can.
+for item in ${on_path[@]+"${on_path[@]}"}; do
+  mkdir -p "$ROOT/$item"
+  args+=(--ro-bind "$ROOT/$item" "$ROOT/$item")
 done
 
 # The environment: nothing is inherited except what is named here.

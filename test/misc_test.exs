@@ -53,7 +53,7 @@ defmodule Cultivar.ConsoleTest do
   end
 
   test "a TCP client can talk to the loop and cancel a turn" do
-    {:ok, probe} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, probe} = T.loopback_listen([])
     {:ok, port} = :inet.port(probe)
     :gen_tcp.close(probe)
 

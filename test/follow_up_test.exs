@@ -286,7 +286,7 @@ defmodule Cultivar.FollowUpTest do
     end
 
     test "over TCP, /later is held until the turn ends and then answered" do
-      {:ok, probe} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, probe} = T.loopback_listen([])
       {:ok, port} = :inet.port(probe)
       :gen_tcp.close(probe)
 
