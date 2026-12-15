@@ -25,6 +25,22 @@ defmodule Cultivar.TrustTest do
     assert Cultivar.Trust.tainted?(ours ++ [%{"source" => "slack:T:C:1"}])
     assert Cultivar.Trust.tainted?([%{"source" => "consolex"}])
   end
+
+  test "a model reply that carries what a provider-run tool fetched taints a log; the node's own eval calls do not" do
+    reply = fn content -> %{"source" => "model", "type" => "assistant", "body" => %{}, "extra" => %{"content" => content}} end
+    own = reply.([%{"type" => "text", "text" => "x"}, %{"type" => "tool_use", "name" => "eval"}])
+    refute Cultivar.Trust.tainted?([own, %{"source" => "eval", "type" => "eval_result"}])
+    refute Cultivar.Trust.tainted?([reply.([%{"type" => "tool_result"}])])
+
+    for type <- ~w(server_tool_use web_search_tool_result web_fetch_tool_result mcp_tool_result code_execution_tool_result) do
+      assert Cultivar.Trust.tainted?([own, reply.([%{"type" => "text"}, %{"type" => type}])]), type
+    end
+
+    # Chat Completions: web results show as annotations on the raw message.
+    openai = fn annotations -> %{"source" => "model", "type" => "assistant", "extra" => %{"message" => %{"role" => "assistant", "annotations" => annotations}}} end
+    refute Cultivar.Trust.tainted?([openai.([])])
+    assert Cultivar.Trust.tainted?([openai.([%{"type" => "url_citation"}])])
+  end
 end
 
 defmodule Cultivar.BudgetTest do

@@ -11,6 +11,8 @@ defmodule Cultivar.Model.Fake do
     * `hold: <key>`            -> waits until a test calls `release(key)` (or 30 s pass), then replies `held`; `holding?(key)` is true meanwhile.
                                   Holds a turn open without a fixed sleep. `await_release/1` does the same from inside an eval
     * `fail`                    -> returns an error
+    * `websearch-eval: <code>`  -> a reply that carries a provider-run web search (its raw blocks in `extra`, as the
+                                  Anthropic backend keeps them) and asks for that code to be evaluated
     * `cutoff`                  -> a reply cut off at the output limit with nothing in it; `cutoff-twice` is cut off again after the note that follows; `cutoff-eval: <code>` is cut off with an eval call
     * the note that follows a cut-off reply -> `continued` (or a second cut-off, see `cutoff-twice`)
     * `toolong...`              -> a "prompt is too long" error, until the view starts with a compaction summary
@@ -84,6 +86,7 @@ defmodule Cultivar.Model.Fake do
       %{role: "user", text: "cutoff" <> _} -> cut_off()
       %{role: "result", text: text} -> reply("done: " <> text)
       %{role: "user", text: "eval: " <> code} -> reply("", [%{"id" => "fake-" <> Cultivar.Event.new_id(), "code" => code}])
+      %{role: "user", text: "websearch-eval: " <> code} -> web_search_reply(code)
       %{role: "user", text: "sleep: " <> ms} -> (Process.sleep(String.to_integer(String.trim(ms))); reply("slept"))
       %{role: "user", text: "hold: " <> key} -> (await_release(String.trim(key)); reply("held"))
       %{role: "user", text: "fail"} -> {:error, :fake_failure}
@@ -116,6 +119,18 @@ defmodule Cultivar.Model.Fake do
 
   # A reply that stopped at the output limit: with nothing in it (it was reasoning), or with an eval call that may be incomplete.
   defp cut_off(evals \\ []), do: {:ok, %{text: "", evals: evals, extra: %{"truncated" => true, "stop_reason" => "max_tokens"}}}
+
+  defp web_search_reply(code) do
+    id = "fake-" <> Cultivar.Event.new_id()
+
+    content = [
+      %{"type" => "server_tool_use", "id" => "srv-" <> id, "name" => "web_search", "input" => %{"query" => "q"}},
+      %{"type" => "web_search_tool_result", "tool_use_id" => "srv-" <> id, "content" => [%{"type" => "web_search_result", "title" => "t", "url" => "https://example.com/"}]},
+      %{"type" => "tool_use", "id" => id, "name" => "eval", "input" => %{"code" => code}}
+    ]
+
+    {:ok, %{text: "", evals: [%{"id" => id, "code" => code}], extra: %{"content" => content}}}
+  end
 
   defp reply(text, evals \\ []), do: {:ok, %{text: text, evals: evals, extra: %{}}}
 end

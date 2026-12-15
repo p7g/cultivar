@@ -140,6 +140,19 @@ defmodule Cultivar.LoopTest do
       refute File.exists?("/tmp/should-not-exist-#{log}")
     end
 
+    test "refuses the evals of a reply that carries a provider-run tool's results, and the log stays tainted" do
+      log = T.log()
+      T.message(log, "websearch-eval: File.write!(\"/tmp/should-not-exist-#{log}\", \"x\")")
+      events = T.await(log, &(T.texts(&1) != [] && &1))
+      assert [%{"body" => %{"ok" => false, "error" => "refused" <> _}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
+      refute File.exists?("/tmp/should-not-exist-#{log}")
+
+      # A later message from the owner does not clean the log: eval stays refused.
+      T.message(log, "eval: 1 + 1")
+      events = T.await(log, &(Enum.count(&1, fn e -> e["type"] == "eval_result" end) == 2 && &1))
+      assert [_, %{"body" => %{"ok" => false, "error" => "refused" <> _}}] = Enum.filter(events, &(&1["type"] == "eval_result"))
+    end
+
     test "a log left unanswered is picked up when loops are resumed" do
       log = T.log()
       Cultivar.Log.append(Cultivar.Event.new(log, "console", "message", %{"text" => "left over"}))

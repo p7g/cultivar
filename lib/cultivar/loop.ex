@@ -329,12 +329,13 @@ defmodule Cultivar.Loop do
       {:ok, reply} ->
         # When the call began: the prompt cache's lifetime for what it read or wrote counts from here.
         extra = Map.put(reply.extra, "call_started_ms", started)
-        append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => extra})
+        appended = append(log, "model", "assistant", %{"text" => reply.text, "evals" => reply.evals, "seen" => seen}, %{"extra" => extra})
         cond do
           # Nothing from a cut-off reply is run; `step` answers its evals and carries on (or ends the turn if this is the second).
           Cultivar.Model.truncated?(reply.extra) -> Cultivar.Loop.step(log, n + 1)
           reply.evals == [] -> :ok
-          true -> run(log, reply.evals, events, n)
+          # The reply itself counts for taint: one that carries what a provider-run tool fetched does not run its own evals.
+          true -> run(log, reply.evals, events ++ [appended], n)
         end
 
       # The prompt did not fit: compact and try once more.

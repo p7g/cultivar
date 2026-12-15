@@ -548,6 +548,15 @@ can do.
   that lets outside content into the sandbox (a tainted loop that can run code
   and write files, a download, a provider-run tool) must carry its label with
   it, or the label is lost on the way through.
+- **Provider-run tools taint.** A model reply that holds what a provider-run
+  tool did (a `server_tool_use` or `*_tool_result` block, or, on Chat
+  Completions, annotations) taints its log like an untrusted source
+  (`Cultivar.Trust.outside_content?/1`), and that reply's own evals are refused.
+  The node's backends do not ask for such tools today; this is the guard for
+  when they do. It does not cover eval calling the gateway itself with such a
+  tool allowed: the text then comes back in a trusted `eval_result`. Allowing a
+  provider-run tool (`CULTIVAR_GATEWAY_TOOLS`) is an owner decision that opens
+  that path too.
 - **The interface is the root of trust.** Events from it count as the owner. It
   binds to localhost and is reached through Tailscale Serve, which supplies the
   visitor's identity. The node itself stays off the tailnet.
