@@ -31,8 +31,7 @@ owner describes a problem, cultivar builds, tests and promotes the fix. Open-end
 self-modification, where the agent reshapes itself with less supervision, is
 explored in a separate project, kudzu. cultivar stays conservative about it.
 The name says the same: a cultivar is a plant that keeps growing, in a form a
-person selected and keeps tending. (The project was called molt until December
-2026.)
+person selected and keeps tending.
 
 The BEAM was chosen because it is good at surviving mistakes, its own and the
 agent's:

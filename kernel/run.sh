@@ -20,18 +20,6 @@
 
 set -u
 
-# The project was called molt. Settings and state under the old name would be
-# ignored without a word, so stop and say what to rename instead.
-old_settings="$(compgen -e MOLT_ | paste -sd' ' -)"
-if [ -n "$old_settings" ]; then
-  echo "run: these settings use the old name and would be ignored: $old_settings. Rename MOLT_ to CULTIVAR_." >&2
-  exit 1
-fi
-if [ -z "${CULTIVAR_STATE:-}" ] && [ -d "$HOME/.molt" ] && [ ! -e "$HOME/.cultivar" ]; then
-  echo "run: $HOME/.molt is the state directory under the old name. Move it: mv ~/.molt ~/.cultivar" >&2
-  exit 1
-fi
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export CULTIVAR_STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
 export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"

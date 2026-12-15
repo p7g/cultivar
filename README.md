@@ -4,13 +4,6 @@ A contained personal agent, built on Elixir and the BEAM, that can improve its
 own body through a tested promotion path. See [DESIGN.md](DESIGN.md) for the
 reasoning.
 
-It was called molt until December 2026. To move an existing install: stop it,
-`mv ~/.molt ~/.cultivar`, rename any `MOLT_*` settings to `CULTIVAR_*`, and
-start it again with `kernel/run.sh`. The conversation logs in `data/` carry
-over. The rename changes every module and the application's name, so it cannot
-be promoted into a running node; `kernel/run.sh` refuses to start while old
-settings or `~/.molt` are still in place.
-
 It has one tool (eval), one interface (a plain-text console) and no
 dependencies. Around it sits a small kernel the agent cannot change: a gateway
 that holds the API key, a sandbox the node runs in, and a watchdog that
@@ -40,11 +33,13 @@ sandbox. In another terminal:
 nc -U data/console.sock
 ```
 
+To try it with no model and no key: `CULTIVAR_BACKEND=fake kernel/run.sh`. The
+"model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
+
 Every connection starts a **new conversation**. Its log (`data/logs/`) is created when you send
 the first message, and its id says when that was: `YYYYMMDD-HHMMSS-xxxxxxxx`, in UTC (for example
 `20260314-091502-k3fqx7mb`; the last eight characters are random, so two started in the same second
-differ). The log from before this existed, `console`, is just one more conversation you can resume.
-A message sent while a turn is running is seen by the next model call. Commands:
+differ). A message sent while a turn is running is seen by the next model call. Commands:
 
 | Line | Effect |
 | --- | --- |
@@ -120,9 +115,6 @@ bubblewrap:
   system's root certificates. Your own keychains stay closed: their files
   cannot be opened from inside.
 
-To try it with no model and no key: `CULTIVAR_BACKEND=fake kernel/run.sh`. The
-"model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
-
 ### Using DeepSeek (or another Chat Completions API)
 
 Give the gateway the provider's key and base URL, and tell the node to use the
@@ -159,12 +151,10 @@ The node is then `cultivar@mac.cultivar`, and its peers `cultivar@vps.cultivar` 
 `cultivar@desk.cultivar`. Use addresses on a private network between the machines,
 such as a tailnet, and let only those machines reach the port: connected nodes
 can run code on each other, so every machine in the list is trusted as much as
-this one. So far this is the plumbing only. Nodes can be connected and can call
-each other, but cultivar does not yet place logs on nodes or carry a promotion
-from one node to the rest.
+this one. A promotion made on one node is offered to the others, and each
+checks and loads it; DESIGN.md has the details.
 
 ## Where things live
-
 
 | Place | What | Who can touch it |
 | --- | --- | --- |
@@ -190,7 +180,7 @@ For the node (passed into the sandbox):
 | `CULTIVAR_API_KEY` | unset | the key the `openai` backend sends (as a bearer token) when it connects directly, with no gateway. Never needed with a gateway |
 | `CULTIVAR_DATA` | `<checkout>/data` | data directory |
 | `CULTIVAR_MAX_STEPS_PER_TURN` | `50` | model calls allowed in one turn |
-| `CULTIVAR_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A number of tokens is the threshold, except that it is never above 90% of a window that is known (so with the default and no window known it is 300000; a "prompt is too long" error compacts with a reduced request, and one that states the maximum teaches the window). A share is taken of the window, and only a share with an unknown window falls back to 100000 tokens, logged once per model. `/context` shows the figures. Replaces `CULTIVAR_COMPACT_AT_TOKENS`, which is no longer read |
+| `CULTIVAR_COMPACT_AT` | `300000` | when to compact before a model call: a number of tokens (`300000`) or a share of the context window (`70%`). Compared with the last reported context size (backend-neutral: Anthropic input + cache read + cache write tokens, or `prompt_tokens`). A number of tokens is the threshold, except that it is never above 90% of a window that is known (so with the default and no window known it is 300000; a "prompt is too long" error compacts with a reduced request, and one that states the maximum teaches the window). A share is taken of the window, and only a share with an unknown window falls back to 100000 tokens, logged once per model. `/context` shows the figures |
 | `CULTIVAR_WINDOW_RETRY_MS` | `300000` | how long after a failed question to the gateway about the window (no connection, a timeout, a 503 ...) it may be asked again; never on every call. An answer (a figure, a 404, a null) is asked for once |
 | `CULTIVAR_CONTEXT_WINDOW` | unset | the model's context window in tokens. Overrides what the provider says. Without it the node asks the gateway (`GET /v1/models/MODEL`, once per model once it has answered, `anthropic` backend only), remembers the answer in `data/context_windows.json`, and otherwise learns it from a "prompt is too long: N tokens > M maximum" error |
 | `CULTIVAR_COMPACT_KEEP_TOKENS` | `20000` | how much of the newest conversation stays verbatim when compacting (estimated at 4 characters per token) |
@@ -249,8 +239,7 @@ and the pause before a model call is retried is `attempt² * CULTIVAR_RETRY_BASE
 (2000 by default, 5 in the suite). The time of each phase of a promotion (commit, smoke, tests, canary, load and
 total, in ms) is in `data/last_promotion.json` under `timings_ms`.
 
-The acceptance run copies
- the project to a scratch directory, starts a real
+The acceptance run copies the project to a scratch directory, starts a real
 node there, and has it ship changes to itself, refuse bad ones, and get
 recovered after a freeze and after a bad commit. The sandbox run starts
 everything through `kernel/run.sh` and then, from inside the node, tries to
@@ -281,25 +270,16 @@ mix test --only cluster       #   sudo sysctl -w kernel.apparmor_restrict_unpriv
 mix test --only acceptance    # no sandbox needed
 ```
 
-The sandbox and cluster jobs install `bubblewrap`, allow unprivileged user
-namespaces and do not run as root. They also point `TMPDIR` at a directory under
-`/home` and `HOME` at `/tmp/cultivar-ci-home`: the sandbox test asserts that the real
-home directory does not exist inside the sandbox, but a toolchain installed under
-`/home/runner` makes bwrap create that directory there (empty), so the test would
-fail for a reason that is about the runner. When a job fails, the test output is
-uploaded as an artifact for five days; the cluster job also uploads the log files
-of its nodes (`CULTIVAR_TEST_KEEP=1`), chosen by an allow-list of `*.log` and
-`*.jsonl` paths that leaves out `cookie` and key files. The sandbox and
-acceptance tests delete their scratch directories when they end, so only their
-test output is kept.
+When a job fails, its test output is uploaded as an artifact for five days.
+The comments in `ci.yml` explain how the runners are set up.
 
 ## Layout
 
 ```
-kernel/     frozen: run.sh, gateway, sandbox, link, watchdog, smoke test, invariants.
+kernel/         frozen: run.sh, gateway, sandbox, link, watchdog, smoke test, invariants.
 lib/cultivar/   the body: everything the agent can rewrite.
-priv/       the system prompt.
-test/       unit, acceptance and sandbox tests.
+priv/           the system prompt.
+test/           unit, acceptance, sandbox and cluster tests.
 ```
 
 ## License
