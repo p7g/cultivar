@@ -5,7 +5,8 @@
 # enforces a budget the node cannot raise. It runs outside the sandbox; the
 # node reaches it through a socket file and can reach nothing else.
 #
-# Run:  elixir kernel/gateway.exs        (kernel/run.sh does this for you)
+# The kernel (kernel/kernel.exs) runs it under its supervisor. To run it on its own,
+# as the tests do:  elixir kernel/gateway.exs
 #
 # It speaks to two kinds of provider, and needs a key for at least one:
 #   Anthropic's Messages API, and any API that follows OpenAI's Chat Completions
@@ -615,7 +616,11 @@ end
 defmodule Gateway do
   @max_body 32 * 1_048_576
 
-  def main do
+  @doc """
+  Reads the gateway's settings and keys. Stops the VM if they are wrong, since
+  a gateway that guessed could spend or forward what the owner did not allow.
+  """
+  def configure do
     {:ok, _} = Application.ensure_all_started(:inets)
     {:ok, _} = Application.ensure_all_started(:ssl)
     File.mkdir_p!(Gateway.Config.state())
@@ -623,12 +628,63 @@ defmodule Gateway do
     :persistent_term.put(:gateway_judge, Gateway.Config.judge())
     if :persistent_term.get(:gateway_judge) != :off, do: Gateway.Judge.load()
     proxy()
+  end
+
+  @doc "Runs the gateway on its own, until the VM stops. Used by kernel/gateway.exs."
+  def main do
+    configure()
     {:ok, _} = Gateway.Budget.start_link()
+    serve()
+  end
+
+  @doc """
+  Returns the child spec that runs the gateway under a supervisor: the budget,
+  then the listener. A listener that crashes takes the budget with it, and both
+  start again; the budget's counters are on disk. `configure/0` must have run.
+  """
+  def child_spec(_) do
+    children = [
+      %{id: Gateway.Budget, start: {Gateway.Budget, :start_link, []}},
+      %{id: :listener, start: {__MODULE__, :start_listener, []}}
+    ]
+
+    %{id: __MODULE__, type: :supervisor, start: {Supervisor, :start_link, [children, [strategy: :rest_for_one, name: Gateway.Supervisor]]}}
+  end
+
+  @doc """
+  Starts the process that serves the gateway's socket, linked to the caller.
+  Returns once the socket is open, so whatever starts next can connect to it.
+  """
+  def start_listener do
+    parent = self()
+    ref = make_ref()
+
+    pid =
+      spawn_link(fn ->
+        listener = listen(Gateway.Config.listen())
+        send(parent, {ref, :listening})
+        announce()
+        accept(listener)
+      end)
+
+    receive do
+      {^ref, :listening} -> {:ok, pid}
+    after
+      10_000 -> {:error, :not_listening}
+    end
+  end
+
+  # Listen on the configured socket and serve connections, forever.
+  defp serve do
     listener = listen(Gateway.Config.listen())
+    announce()
+    accept(listener)
+  end
+
+  defp announce do
     for provider <- Map.keys(:persistent_term.get(:gateway_keys)), do: log("#{provider} calls go to #{Gateway.Config.upstream(provider)}")
     if :persistent_term.get(:gateway_judge) == :watch, do: log("the judge is watching: verdicts go to judge.jsonl and are not enforced")
     log("listening on #{Gateway.Config.listen()}")
-    accept(listener)
   end
 
   defp listen("unix:" <> path) do
@@ -892,7 +948,10 @@ defmodule Gateway do
     %{200 => "OK", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 413 => "Payload Too Large", 429 => "Too Many Requests", 500 => "Internal Server Error", 502 => "Bad Gateway"}[status] || "Status"
   end
 
-  def log(message), do: IO.puts("[gateway #{DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()}] #{message}")
+  @doc "Writes a line to the gateway's log: standard output, or the device the kernel set with `:gateway_log`."
+  def log(message) do
+    device = :persistent_term.get(:gateway_log, :stdio)
+    IO.puts(device, "[gateway #{DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()}] #{message}")
+  end
 end
 
-Gateway.main()

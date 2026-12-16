@@ -270,7 +270,7 @@ defmodule Cultivar.SandboxTest do
       else
         assert inside(
                  console,
-                 ~s|for p <- File.ls!("/proc"), p =~ ~r/^[0-9]+$/, {:ok, c} <- [File.read("/proc/" <> p <> "/cmdline")], c =~ "gateway.exs" or c =~ "watchdog.sh" or c =~ "kernel/run.sh", do: p|
+                 ~s|for p <- File.ls!("/proc"), p =~ ~r/^[0-9]+$/, {:ok, c} <- [File.read("/proc/" <> p <> "/cmdline")], c =~ "kernel.exs" or c =~ "gateway" or c =~ "watchdog.sh" or c =~ "kernel/run.sh", do: p|
                ) == "[]"
 
         # The launcher's process id on the host means nothing inside: there is no such process to signal.

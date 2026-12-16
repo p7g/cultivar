@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Starts the whole system. Kernel file: the promoter refuses changes to it.
+# Starts the whole system in the foreground. Kernel file: the promoter refuses changes to it.
 #
-#   1. the gateway, outside the sandbox, holding the API key;
-#   2. the watchdog, outside the sandbox, which runs the node inside it.
+#   1. with a cluster, the outside half of the link (kernel/link.exs);
+#   2. the kernel (kernel/kernel.exs): the gateway, holding the API key, and the
+#      watchdog, which runs the node inside the sandbox. Both outside it.
 #
 # Usage: kernel/run.sh               (Ctrl-C stops everything)
 #
@@ -25,9 +26,8 @@ export CULTIVAR_STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
 export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
 export CULTIVAR_CONSOLE_SOCKET="${CULTIVAR_CONSOLE_SOCKET:-$CULTIVAR_DATA/console.sock}"
 export CULTIVAR_CONSOLE_PORT="${CULTIVAR_CONSOLE_PORT:-0}"
-GATEWAY=""
 LINK=""
-WATCHDOG=""
+KERNEL=""
 
 case "$CULTIVAR_STATE/" in
   "$ROOT"/*) echo "run: CULTIVAR_STATE ($CULTIVAR_STATE) must be outside the checkout, where the node cannot reach it." >&2; exit 1 ;;
@@ -36,39 +36,16 @@ esac
 mkdir -p "$CULTIVAR_STATE/run" "$CULTIVAR_DATA"
 chmod 700 "$CULTIVAR_STATE"
 
+# The kernel stops the node before it exits. Wait for it, so nothing is left running.
 stop() {
-  [ -n "$WATCHDOG" ] && kill "$WATCHDOG" 2>/dev/null && wait "$WATCHDOG" 2>/dev/null
-  for helper in "$GATEWAY" "$LINK"; do
-    if [ -n "$helper" ]; then
-      pkill -P "$helper" 2>/dev/null
-      kill "$helper" 2>/dev/null
-    fi
-  done
+  [ -n "$KERNEL" ] && kill "$KERNEL" 2>/dev/null && wait "$KERNEL" 2>/dev/null
+  if [ -n "$LINK" ]; then
+    pkill -P "$LINK" 2>/dev/null
+    kill "$LINK" 2>/dev/null
+  fi
   exit 0
 }
 trap stop INT TERM
-
-if [ "${CULTIVAR_BACKEND:-anthropic}" != "fake" ]; then
-  socket="$CULTIVAR_STATE/run/gateway.sock"
-  rm -f "$socket"
-  # Restarted if it ever exits. Its budget counters are on disk, so nothing is lost.
-  (
-    while true; do
-      CULTIVAR_GATEWAY_LISTEN="unix:$socket" elixir "$ROOT/kernel/gateway.exs" >>"$CULTIVAR_STATE/gateway.log" 2>&1
-      [ $? -eq 1 ] && [ ! -S "$socket" ] && exit 1
-      sleep 2
-    done
-  ) &
-  GATEWAY=$!
-
-  for _ in $(seq 1 100); do
-    [ -S "$socket" ] && break
-    kill -0 "$GATEWAY" 2>/dev/null || { echo "run: the gateway did not start. See $CULTIVAR_STATE/gateway.log:" >&2; tail -3 "$CULTIVAR_STATE/gateway.log" >&2; exit 1; }
-    sleep 0.1
-  done
-  [ -S "$socket" ] || { echo "run: the gateway did not open its socket. See $CULTIVAR_STATE/gateway.log." >&2; stop; }
-  export CULTIVAR_API_SOCKET="$socket"
-fi
 
 # A cluster: the outside half of the link, which joins this node to the other
 # machines named in CULTIVAR_CLUSTER_PEERS. The node is told its own name and the
@@ -101,8 +78,9 @@ if [ -n "${CULTIVAR_CLUSTER_NAME:-}" ]; then
   export CULTIVAR_NODE_PEERS CULTIVAR_NODE_COOKIE_FILE="$CULTIVAR_STATE/cookie" CULTIVAR_NODE_LINK_DIR="$CULTIVAR_STATE/run"
 fi
 
-# The keys go to the gateway only. The watchdog and the node are started without them.
-env -u ANTHROPIC_API_KEY -u CULTIVAR_GATEWAY_OPENAI_KEY "$ROOT/kernel/watchdog.sh" &
-WATCHDOG=$!
-wait "$WATCHDOG"
+# +Bi: Ctrl-C reaches the kernel as the TERM sent by stop(), so it stops the node before it exits.
+elixir --erl "+Bi" "$ROOT/kernel/kernel.exs" &
+KERNEL=$!
+wait "$KERNEL"
+KERNEL=""
 stop
