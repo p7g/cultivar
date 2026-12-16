@@ -1,7 +1,9 @@
 defmodule Cultivar.Conversations do
   @moduledoc """
-  The console's conversations: logs the owner talks to. A console connection starts a new one unless it asks to
-  continue an earlier one (see `Cultivar.Console`).
+  The conversations on this node, which the owner and agents talk to: start one, send it a message, wait for its reply,
+  or list them. A console connection starts a new one unless it asks to continue an earlier one (see `Cultivar.Console`).
+  A loop can hand work to another conversation with `tell/2` or `ask/3`, and the owner can open and follow it like any
+  other.
 
   A conversation id is `YYYYMMDD-HHMMSS-xxxxxxxx`: the UTC time the first message was sent and eight random characters
   (a-z, 2-7), so ids sort by creation time and two started in the same second differ. The old fixed log `console`
@@ -23,6 +25,28 @@ defmodule Cultivar.Conversations do
     random = :crypto.strong_rand_bytes(5) |> Base.encode32(case: :lower, padding: false)
     id = stamp <> "-" <> random
     if Cultivar.Log.read(id) == [], do: id, else: new_id()
+  end
+
+  @doc """
+  Appends `text` as a message to the conversation `id` on this node and returns `:ok` at once. A new id (from
+  `new_id/0`) starts a conversation; an existing one gets the message as its next input. Returns
+  `{:error, :not_a_conversation}` for an id that `conversation?/1` rejects, or an error from `Cultivar.Cluster.tell/3`.
+
+  The message is labelled as coming from the log of the turn that calls this, never from the owner. If that log is
+  clean, the receiving loop is trusted and has eval. If it is tainted, the receiving log is tainted too. To talk to a
+  log on another node, use `Cultivar.Cluster.tell/3`.
+  """
+  def tell(id, text) when is_binary(id) and is_binary(text) do
+    if conversation?(id), do: Cultivar.Cluster.tell(node(), id, text), else: {:error, :not_a_conversation}
+  end
+
+  @doc """
+  Like `tell/2`, then waits at most `timeout_s` seconds for the turn the message started to finish. Returns
+  `{:ok, text}` with the text of its final reply, or `{:error, reason}`: see `Cultivar.Cluster.ask/4`. A tainted
+  conversation's reply is never returned.
+  """
+  def ask(id, text, timeout_s) when is_binary(id) and is_binary(text) and is_number(timeout_s) do
+    if conversation?(id), do: Cultivar.Cluster.ask(node(), id, text, timeout_s), else: {:error, :not_a_conversation}
   end
 
   @doc "True if a log id is a console conversation."

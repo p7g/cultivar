@@ -122,9 +122,10 @@ defmodule Cultivar.Cluster do
   # -- loops working together --------------------------------------------------
 
   @doc """
-  Appends a message to a log on another node (creating the log there if it is new), which starts or steers that log's
-  loop there, and returns at once with `:ok` or `{:error, reason}` (`:unreachable`, `:timeout`, `:older_code`, ...).
-  `node_name` is a cluster name (see `node_for/1`). For use from eval.
+  Appends a message to a log on a node (creating the log there if it is new), which starts or steers that log's loop
+  there, and returns at once with `:ok` or `{:error, reason}` (`:unreachable`, `:timeout`, `:older_code`, ...).
+  `node_name` is a cluster name (see `node_for/1`), or `node()` for this node. For use from eval. To talk to a
+  conversation on this node, use `Cultivar.Conversations.tell/2`, which also makes sure the owner can open it.
 
   The receiving node decides the event's `source` (see `Cultivar.Trust.remote_source/3`): the sender says only which of its
   logs is speaking (the log of the turn this runs in) and whether that log is tainted. A tainted sender's message is
@@ -171,7 +172,7 @@ defmodule Cultivar.Cluster do
   def accept(%{"log" => log, "text" => text} = message) when is_binary(log) and log != "" and is_binary(text) do
     with {:ok, from} <- sender() do
       source = Cultivar.Trust.remote_source(name_of(from), message["from_log"], message["tainted"] == true)
-      from_info = %{"node" => name_of(from), "log" => message["from_log"], "tainted" => message["tainted"] == true}
+      from_info = %{"node" => name_of(from), "log" => message["from_log"], "tainted" => message["tainted"] == true, "local" => from == node()}
 
       deliver = %{"log" => log, "source" => source, "type" => "message", "body" => %{"text" => text}, "extra" => %{"from" => from_info}}
       deliver = if is_binary(message["id"]), do: Map.put(deliver, "id", message["id"]), else: deliver

@@ -67,7 +67,7 @@ defmodule Cultivar.ClusterTalkTest do
     [event | _] = remote_log(peer, log)
     me = Cultivar.Cluster.name_of(node())
     assert event["source"] == "node:#{me}:#{clean}"
-    assert event["extra"]["from"] == %{"node" => me, "log" => clean, "tainted" => false}
+    assert event["extra"]["from"] == %{"node" => me, "log" => clean, "tainted" => false, "local" => false}
     refute :erpc.call(peer.node, Cultivar.Trust, :tainted?, [[event]])
 
     dirty = tainted_log()

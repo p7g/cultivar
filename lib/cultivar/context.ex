@@ -236,10 +236,14 @@ defmodule Cultivar.Context do
   # Unknown event types are skipped, so newer writers do not break older readers.
   defp message(_, _), do: []
 
-  # The header of a message from a log on another node: who is speaking, and whether that log is tainted. Starts "[message from ",
+  # The header of a message from another log: who is speaking, and whether that log is tainted. Starts "[message from ",
   # like the other headers. Built from `extra["from"]` (written by `Cultivar.Cluster`), or from the source label if that is missing.
+  # A sender on this node is named by its log alone; the node's name (often `nonode@nohost`) would say nothing.
   defp remote_header(source, extra) do
     case extra do
+      %{"from" => %{"local" => true, "log" => log} = from} when is_binary(log) ->
+        "[message from conversation #{log}" <> if(from["tainted"], do: "; that conversation has read untrusted content", else: "") <> "]"
+
       %{"from" => %{"node" => node} = from} ->
         who = if from["log"], do: "node #{node}, log #{from["log"]}", else: "node #{node}"
         "[message from #{who}" <> if(from["tainted"], do: "; that log has read untrusted content", else: "") <> "]"

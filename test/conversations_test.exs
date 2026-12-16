@@ -80,6 +80,54 @@ defmodule Cultivar.ConversationsTest do
     assert {:error, _} = Cultivar.Conversations.resolve("notices")
     assert {:error, _} = Cultivar.Conversations.resolve("test:")
   end
+
+  describe "handing work to another conversation" do
+    # Runs `fun` as if it were an eval in a turn of `from_log` (which is where `Cultivar.Cluster` finds the sender).
+    defp from_turn(from_log, fun) do
+      Task.async(fn ->
+        Process.put(:cultivar_turn, %{log: from_log, eval_id: "e"})
+        fun.()
+      end)
+      |> Task.await(20_000)
+    end
+
+    test "ask starts a conversation the owner can open, trusted and with eval, and returns its reply" do
+      parent = T.log()
+      T.message(parent, "hi")
+      child = Cultivar.Conversations.new_id()
+
+      assert from_turn(parent, fn -> Cultivar.Conversations.ask(child, "eval: 20 + 22", 10) end) == {:ok, "done: => 42"}
+      assert child in Cultivar.Conversations.ids()
+
+      [message | _] = events = Cultivar.Log.read(child)
+      refute Cultivar.Trust.tainted?(events)
+      assert message["source"] == "node:#{Cultivar.Cluster.name_of(node())}:#{parent}"
+      assert message["extra"]["from"]["local"]
+
+      texts = for %{role: "user", text: text} <- Cultivar.Context.build(child, events).messages, do: text
+      assert "[message from conversation #{parent}]\neval: 20 + 22" in texts
+    end
+
+    test "tell returns at once; a tainted sender taints the conversation it starts" do
+      parent = T.log()
+      T.message(parent, "hello", "web")
+      child = Cultivar.Conversations.new_id()
+
+      assert from_turn(parent, fn -> Cultivar.Conversations.tell(child, "eval: 1 + 1") end) == :ok
+      events = T.await(child, fn events -> Enum.any?(events, &(&1["type"] == "eval_result")) && events end)
+      assert Cultivar.Trust.tainted?(events)
+      assert Enum.find(events, &(&1["type"] == "eval_result"))["body"]["error"] =~ "untrusted"
+
+      texts = for %{role: "user", text: text} <- Cultivar.Context.build(child, events).messages, do: text
+      assert "[message from conversation #{parent}; that conversation has read untrusted content]\neval: 1 + 1" in texts
+    end
+
+    test "only conversation ids are accepted, so the owner can open whatever is started" do
+      assert Cultivar.Conversations.tell("job-1", "hi") == {:error, :not_a_conversation}
+      assert Cultivar.Conversations.ask("notices", "hi", 1) == {:error, :not_a_conversation}
+      refute "job-1" in Cultivar.Log.logs()
+    end
+  end
 end
 
 defmodule Cultivar.ConsoleSessionTest do
