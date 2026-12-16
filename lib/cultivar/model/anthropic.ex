@@ -32,6 +32,9 @@ defmodule Cultivar.Model.Anthropic do
     }
   }
 
+  # Marks a block as the owner's while the request is built; `wire/2` takes it off again.
+  @owner_key "__owner"
+
   @impl true
   def complete(view), do: complete(view, [])
 
@@ -40,7 +43,9 @@ defmodule Cultivar.Model.Anthropic do
   which lets a check (a tiny output limit, say) run without touching the node's settings.
   """
   def complete(view, opts) do
-    with {:ok, response, clean?} <- send_messages(to_wire(view, opts)) do
+    {body, owner} = wire(view, opts)
+
+    with {:ok, response, clean?} <- send_messages(body, owner) do
       # Remember which system prompt this reply was made under, and whether the request was sent as built.
       # A reply's reasoning is bound to the exact prefix it was made under, so one made by the fallback
       # (which drops all reasoning) must never have its own reasoning sent later. See `wire_message/2`.
@@ -54,14 +59,15 @@ defmodule Cultivar.Model.Anthropic do
   # rejects the whole request if one no longer fits. `wire_message/2` drops the
   # blocks it knows are stale. This is the fallback for any it did not know
   # about: send once more with no reasoning blocks at all.
-  defp send_messages(body) do
-    case post("/v1/messages", body) do
+  # Dropping reasoning blocks leaves the owner's blocks where they were: reasoning is only ever in assistant messages.
+  defp send_messages(body, owner) do
+    case post("/v1/messages", body, owner) do
       {:ok, response} ->
         {:ok, response, true}
 
       {:error, {:http, 400, reason}} = error ->
         if reason =~ "thinking" and reason =~ "bound to a different conversation" do
-          with {:ok, response} <- post("/v1/messages", Map.update!(body, "messages", &Enum.map(&1, fn m -> %{m | "content" => without_thinking(m["content"])} end))),
+          with {:ok, response} <- post("/v1/messages", Map.update!(body, "messages", &Enum.map(&1, fn m -> %{m | "content" => without_thinking(m["content"])} end)), owner),
                do: {:ok, response, false}
         else
           error
@@ -109,15 +115,28 @@ defmodule Cultivar.Model.Anthropic do
   `cache_creation_input_tokens` and `cache_read_input_tokens` in the `extra["usage"]`
   of the first assistant event after a promotion with the one before it.
   """
-  def to_wire(%{system: system, messages: messages} = view, opts \\ []) do
-    %{
+  def to_wire(view, opts \\ []), do: view |> wire(opts) |> elem(0)
+
+  @doc """
+  Returns `{body, owner}`: the request body `to_wire/2` gives, and where in it
+  the owner's own messages are, as `[message index, block index]` pairs. The
+  gateway's judge reads the pairs from the x-cultivar-owner header.
+  """
+  def wire(%{system: system, messages: messages} = view, opts \\ []) do
+    wired = messages |> Enum.map(&wire_message(&1, system_sha(system))) |> merge_turns() |> mark_last_message()
+    owner = for {message, i} <- Enum.with_index(wired), {block, j} <- Enum.with_index(message["content"]), block[@owner_key], do: [i, j]
+
+    body = %{
       "model" => opts[:model_id] || Cultivar.Config.get(:model_id),
       "max_tokens" => opts[:max_tokens] || Cultivar.Config.get(:max_output_tokens) || 16_000,
       "system" => system_blocks(system, view[:system_shared]),
       "tools" => [@eval_tool],
-      "messages" => messages |> Enum.map(&wire_message(&1, system_sha(system))) |> merge_turns() |> mark_last_message()
+      "messages" => for(message <- wired, do: %{message | "content" => Enum.map(message["content"], &Map.delete(&1, @owner_key))})
     }
+
+    {body, owner}
   end
+
 
   # [shared (cached), loop-specific]. Without a shared part the whole prompt is one cached block.
   defp system_blocks(system, shared) when is_binary(shared) and shared != "" do
@@ -163,7 +182,9 @@ defmodule Cultivar.Model.Anthropic do
     %{text: text, evals: evals, extra: extra}
   end
 
-  defp wire_message(%{role: "user", text: text}, _sha), do: {"user", [text_block(text)]}
+  defp wire_message(%{role: "user", text: text} = message, _sha) do
+    {"user", [if(message[:owner], do: Map.put(text_block(text), @owner_key, true), else: text_block(text))]}
+  end
 
   defp wire_message(%{role: "result", id: id, ok: ok, text: text}, _sha) do
     {"user", [%{"type" => "tool_result", "tool_use_id" => id, "content" => non_empty(text), "is_error" => not ok}]}
@@ -221,14 +242,14 @@ defmodule Cultivar.Model.Anthropic do
   defp text_block(text), do: %{"type" => "text", "text" => non_empty(text)}
   defp non_empty(text), do: if(String.trim(text) == "", do: "(empty)", else: text)
 
-  defp post(path, body, attempt \\ 1) do
-    case request(path, JSON.encode!(body)) do
+  defp post(path, body, owner, attempt \\ 1) do
+    case request(path, JSON.encode!(body), owner) do
       {:ok, {{_, 200, _}, _headers, response}} ->
         {:ok, JSON.decode!(response)}
 
       {:ok, {{_, status, _}, _headers, _response}} when status in [500, 502, 503, 529] and attempt < 4 ->
         Process.sleep(Cultivar.Model.retry_pause(attempt))
-        post(path, body, attempt + 1)
+        post(path, body, owner, attempt + 1)
 
       {:ok, {{_, status, _}, _headers, response}} ->
         {:error, {:http, status, response}}
@@ -241,7 +262,8 @@ defmodule Cultivar.Model.Anthropic do
   @version {~c"anthropic-version", ~c"2023-06-01"}
   @profile :cultivar_gateway
 
-  defp request(path, json) do
+  # The x-cultivar-owner header goes only to the gateway, which reads it and does not pass it on.
+  defp request(path, json, owner) do
     case Cultivar.Config.get(:api_socket) do
       nil ->
         url = String.to_charlist(Cultivar.Config.get(:api_base) <> path)
@@ -253,7 +275,8 @@ defmodule Cultivar.Model.Anthropic do
         # The host name is ignored: the connection goes to the socket file.
         :inets.start(:httpc, profile: @profile)
         :ok = :httpc.set_options([ipfamily: :local, unix_socket: String.to_charlist(socket)], @profile)
-        :httpc.request(:post, {String.to_charlist("http://gateway" <> path), [@version], ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000], [body_format: :binary], @profile)
+        headers = [@version, {~c"x-cultivar-owner", String.to_charlist(JSON.encode!(owner))}]
+        :httpc.request(:post, {String.to_charlist("http://gateway" <> path), headers, ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000], [body_format: :binary], @profile)
     end
   end
 

@@ -329,4 +329,24 @@ defmodule Cultivar.Model.AnthropicTest do
       File.rm(path)
     end
   end
+
+  test "says where the owner's blocks are in the request, after turns are merged, and leaves no mark in the body" do
+    view = %{
+      system: "sys",
+      messages: [
+        %{role: "user", text: "a", owner: true},
+        %{role: "user", text: "from a webhook"},
+        %{role: "assistant", text: "", evals: [%{"id" => "t1", "code" => "1"}], extra: %{}},
+        %{role: "result", id: "t1", ok: true, text: "=> 1"},
+        %{role: "user", text: "b", owner: true}
+      ]
+    }
+
+    {body, owner} = Anthropic.wire(view)
+    assert owner == [[0, 0], [2, 1]]
+    assert [%{"text" => "a"}, %{"text" => "from a webhook"}] = Enum.at(body["messages"], 0)["content"]
+    assert [%{"type" => "tool_result"}, %{"text" => "b"}] = Enum.at(body["messages"], 2)["content"]
+    assert body == Anthropic.to_wire(view)
+    refute JSON.encode!(body) =~ "__owner"
+  end
 end

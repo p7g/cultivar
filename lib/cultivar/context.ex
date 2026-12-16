@@ -220,11 +220,13 @@ defmodule Cultivar.Context do
   defp message(%{"type" => type}, _) when type in ["compacted", "compact_request", "compact_skipped"], do: []
   # A follow-up is shown only once it has been delivered, as an ordinary message (see `Cultivar.Loop`).
   defp message(%{"type" => "queued"}, _), do: []
-  defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [user(text(body))]
+  defp message(%{"type" => "message", "source" => "console", "body" => body}, _), do: [owner(user(text(body)))]
   defp message(%{"type" => "message", "source" => source, "body" => body} = event, _) when is_binary(source) do
-    if Cultivar.Trust.remote?(source),
-      do: [user(remote_header(source, event["extra"]) <> "\n" <> text(body))],
-      else: [user("[message from #{source}]\n#{text(body)}")]
+    cond do
+      Cultivar.Trust.remote?(source) -> [user(remote_header(source, event["extra"]) <> "\n" <> text(body))]
+      Cultivar.Trust.owner?(source) -> [owner(user("[message from #{source}]\n#{text(body)}"))]
+      true -> [user("[message from #{source}]\n#{text(body)}")]
+    end
   end
 
   defp message(%{"type" => "event", "source" => source, "body" => body}, _), do: [user("[event from #{source}]\n#{JSON.encode!(body)}")]
@@ -273,6 +275,10 @@ defmodule Cultivar.Context do
   defp result(id, body), do: %{role: "result", id: id, ok: body["ok"] == true, text: body["text"] || ""}
 
   defp user(text), do: %{role: "user", text: text}
+
+  # Marks a message as the owner's own words. Backends tell the gateway which parts of a request these are, so the
+  # judge there can compare the model's actions with what the owner asked for (see `Cultivar.Trust.owner?/1`).
+  defp owner(message), do: Map.put(message, :owner, true)
 
   defp text(%{"text" => text}) when is_binary(text), do: text
   defp text(body), do: JSON.encode!(body)

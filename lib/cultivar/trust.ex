@@ -11,8 +11,18 @@ defmodule Cultivar.Trust do
   # results that carry such content need their own source label.
   @trusted ~w(console ui model eval promoter loop)
 
+  # The sources that are the owner's own words, as opposed to the system's.
+  @owner ~w(console ui)
+
   @doc "True if events from this source count as coming from the owner or the system itself."
   def trusted?(source), do: source in @trusted or String.starts_with?(source, "node:")
+
+  @doc """
+  True if events from this source are the owner's own words. The gateway's judge
+  compares the model's actions with these messages and with nothing else the
+  conversation holds (see `Cultivar.Context`).
+  """
+  def owner?(source), do: source in @owner
 
   @doc """
   The source label for a message that arrives from a log on another node (see `Cultivar.Cluster`). This is the one place

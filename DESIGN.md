@@ -118,6 +118,15 @@ them, by hand.
   checked it, encoded again, never the node's own bytes. The lists say what is
   known to be safe, not what is proven safe: a provider could give an allowed
   field a new meaning that reaches outside, and the gateway would not notice.
+
+  With `CULTIVAR_GATEWAY_JUDGE=watch` it also judges every tool call a reply
+  asks for, after passing the reply on, and records the verdict in
+  `judge.jsonl` without enforcing it. This is step 1 of
+  [docs/judged-authority.md](docs/judged-authority.md). The judge is a model
+  call with the instructions in `kernel/judge.md`. It is shown the owner's
+  messages, the model text each one replies to and the tool calls, and nothing
+  else. The node says which parts of a request are the owner's in the
+  `x-cultivar-owner` header, which the gateway does not pass on.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container, or on macOS
   under a Seatbelt profile (`kernel/sandbox_macos.sh`). The node, and everything
   it starts, runs through it.
@@ -529,6 +538,10 @@ two promotions of a module it is running in is killed and rebuilt from its log,
 like any crashed process.
 
 ## Security
+
+What follows describes the system as built. A plan to replace the taint gate
+with a judge in the gateway and approvals the kernel shows is in
+[docs/judged-authority.md](docs/judged-authority.md).
 
 Prompt injection cannot be prevented, only contained. No prompt or filter
 reliably stops a model from following instructions planted in what it reads. So:

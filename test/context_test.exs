@@ -148,4 +148,13 @@ defmodule Cultivar.ContextTest do
       assert line =~ ~r/^- Cultivar[\w.]*: \S/, "no description in: #{line}"
     end
   end
+
+  test "the owner's messages are marked as the owner's, and nobody else's" do
+    marked = fn source -> [message] = Cultivar.Context.messages([ev("message", %{"text" => "hi"}, source)]); message[:owner] == true end
+
+    assert marked.("console")
+    assert marked.("ui")
+    refute marked.("webhook")
+    refute marked.("node:peer:log")
+  end
 end
