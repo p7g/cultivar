@@ -22,7 +22,10 @@ defmodule Cultivar.GatewayHarness do
 
 
   def env(ctx, upstream, extra) do
-    [{"CULTIVAR_STATE", ctx.state}, {"CULTIVAR_GATEWAY_UPSTREAM", upstream}, {"ANTHROPIC_API_KEY", nil}, {"CULTIVAR_GATEWAY_OPENAI_KEY", nil}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", nil}, {"HTTPS_PROXY", nil}, {"https_proxy", nil}] ++ extra
+    # Unset the gateway settings the test run inherited (an owner's own limits, say), so each test sees the defaults.
+    inherited = for {name, _} <- System.get_env(), String.starts_with?(name, "CULTIVAR_GATEWAY_"), do: {name, nil}
+
+    inherited ++ [{"CULTIVAR_STATE", ctx.state}, {"CULTIVAR_GATEWAY_UPSTREAM", upstream}, {"ANTHROPIC_API_KEY", nil}, {"CULTIVAR_GATEWAY_OPENAI_KEY", nil}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", nil}, {"HTTPS_PROXY", nil}, {"https_proxy", nil}] ++ extra
   end
 
   def start_gateway(ctx, upstream, extra \\ []) do
