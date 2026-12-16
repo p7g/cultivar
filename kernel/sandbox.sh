@@ -29,7 +29,15 @@
 
 set -eu
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# A copy kernel/install made (it has a SOURCE file) sandboxes the checkout in
+# CULTIVAR_ROOT. The kernel/ of a checkout sandboxes that checkout, whatever
+# CULTIVAR_ROOT says.
+if [ -f "$HERE/SOURCE" ]; then
+  ROOT="$(cd "${CULTIVAR_ROOT:?sandbox: the installed kernel needs CULTIVAR_ROOT}" && pwd)"
+else
+  ROOT="$(cd "$HERE/.." && pwd)"
+fi
 export CULTIVAR_ROOT="$ROOT"
 export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
 mkdir -p "$CULTIVAR_DATA"
@@ -40,7 +48,7 @@ fi
 
 # macOS has no bubblewrap. Its sandbox is Seatbelt, in a file of its own.
 if [ "$(uname -s)" = "Darwin" ]; then
-  exec "$ROOT/kernel/sandbox_macos.sh" "$@"
+  exec "$HERE/sandbox_macos.sh" "$@"
 fi
 
 if ! command -v bwrap >/dev/null 2>&1; then

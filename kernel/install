@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Installs the kernel. Kernel file: the promoter refuses changes to it.
+#
+# Copies kernel/ to $CULTIVAR_STATE/kernel, where the node cannot reach, so the
+# kernel runs from a copy the owner installed rather than from the checkout the
+# node writes to. Run it again after changing the kernel, then restart it
+# (kernel/ctl restart). The kernel logs a warning at start while the checkout's
+# kernel/ differs from the installed copy.
+#
+# It also writes $CULTIVAR_STATE/kernel.env, the kernel's settings, if there is
+# none yet, with CULTIVAR_ROOT naming this checkout. An existing one is kept.
+#
+# Usage: kernel/install                   copy the kernel
+#        kernel/install --service         copy it, then start it as a service of
+#                                         your user (launchd or systemd) that
+#                                         starts at login and again if it stops
+#        kernel/install --print-service   show the service file it would write
+#
+# Environment:
+#   CULTIVAR_STATE   the kernel's directory, outside the checkout   (default ~/.cultivar)
+
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
+DEST="$STATE/kernel"
+LABEL="org.cultivar.kernel"
+mode="${1:-}"
+
+case "$mode" in "" | --service | --print-service) ;; *) echo "usage: kernel/install [--service | --print-service]" >&2; exit 2 ;; esac
+case "$STATE/" in
+  "$ROOT"/*) echo "install: CULTIVAR_STATE ($STATE) must be outside the checkout, where the node cannot reach it." >&2; exit 1 ;;
+esac
+
+elixir="$(command -v elixir || true)"
+[ -n "$elixir" ] || { echo "install: elixir is not on PATH" >&2; exit 1; }
+
+# The service starts with nothing from your shell, so it gets the PATH this ran
+# with: the same elixir, and the same tools for the sandbox to show the node.
+service_file() {
+  if [ "$(uname -s)" = "Darwin" ]; then
+    cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$elixir</string>
+    <string>--erl</string>
+    <string>+Bi</string>
+    <string>$DEST/kernel.exs</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$PATH</string>
+    <key>CULTIVAR_STATE</key><string>$STATE</string>
+  </dict>
+  <key>WorkingDirectory</key><string>$STATE</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ExitTimeOut</key><integer>60</integer>
+  <key>StandardOutPath</key><string>$STATE/kernel.log</string>
+  <key>StandardErrorPath</key><string>$STATE/kernel.log</string>
+</dict>
+</plist>
+EOF
+  else
+    cat <<EOF
+[Unit]
+Description=cultivar kernel
+
+[Service]
+ExecStart=$elixir --erl +Bi $DEST/kernel.exs
+Environment="PATH=$PATH"
+Environment="CULTIVAR_STATE=$STATE"
+WorkingDirectory=$STATE
+Restart=always
+RestartSec=2
+TimeoutStopSec=60
+StandardOutput=append:$STATE/kernel.log
+StandardError=append:$STATE/kernel.log
+
+[Install]
+WantedBy=default.target
+EOF
+  fi
+}
+
+if [ "$mode" = "--print-service" ]; then
+  service_file
+  exit 0
+fi
+
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+
+# The commit the copy came from. Git reads the checkout's config, which the node
+# can write, so it runs inside the sandbox, as every git command on the checkout does.
+commit="$(cd "$ROOT" && "$ROOT/kernel/sandbox.sh" env GIT_CONFIG_NOSYSTEM=1 git rev-parse HEAD 2>/dev/null || echo unknown)"
+
+# Copy into a new directory, then swap it in, so a kernel that starts meanwhile
+# never sees half a copy.
+new="$STATE/.kernel-new"
+rm -rf "$new" "$DEST.old"
+mkdir -p "$new"
+for file in "$ROOT"/kernel/*; do
+  [ -f "$file" ] && cp -p "$file" "$new/"
+done
+printf 'checkout=%s\ncommit=%s\n' "$ROOT" "$commit" >"$new/SOURCE"
+[ -d "$DEST" ] && mv "$DEST" "$DEST.old"
+mv "$new" "$DEST"
+rm -rf "$DEST.old"
+echo "install: copied the kernel from $ROOT (commit $commit) to $DEST"
+
+env_file="$STATE/kernel.env"
+if [ ! -f "$env_file" ]; then
+  cat >"$env_file" <<EOF
+# The kernel's settings: NAME=value, one to a line. A variable set in the
+# kernel's environment wins over this file. See "Settings" in README.md.
+CULTIVAR_ROOT=$ROOT
+EOF
+  chmod 600 "$env_file"
+  echo "install: wrote $env_file"
+elif ! grep -q '^CULTIVAR_ROOT=' "$env_file"; then
+  echo "CULTIVAR_ROOT=$ROOT" >>"$env_file"
+  echo "install: added CULTIVAR_ROOT to $env_file"
+fi
+
+[ "$mode" = "--service" ] || exit 0
+
+if [ "$(uname -s)" = "Darwin" ]; then
+  plist="$HOME/Library/LaunchAgents/$LABEL.plist"
+  mkdir -p "$(dirname "$plist")"
+  service_file >"$plist"
+  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+  echo "install: started the kernel with launchd ($plist). Its log is $STATE/kernel.log."
+else
+  unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/cultivar.service"
+  mkdir -p "$(dirname "$unit")"
+  service_file >"$unit"
+  systemctl --user daemon-reload
+  systemctl --user enable --now cultivar.service
+  echo "install: started the kernel with systemd ($unit). Its log is $STATE/kernel.log."
+  echo "install: to keep it running while you are logged out: loginctl enable-linger $(id -un)"
+fi

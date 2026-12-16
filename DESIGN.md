@@ -98,7 +98,16 @@ refuses any change that touches these, and inside the sandbox they are mounted
 read-only, so the node cannot change them directly either. Only a human changes
 them, by hand.
 
-- `kernel/run.sh` starts the kernel in the foreground.
+- `kernel/run.sh` starts the kernel in the foreground. `kernel/install` copies
+  `kernel/` to `$CULTIVAR_STATE/kernel`, where the node cannot reach, and can
+  run that copy as a service of the user (launchd or systemd); `kernel/ctl`
+  controls the service. An installed copy runs the checkout named by
+  `CULTIVAR_ROOT`, from the environment or `$CULTIVAR_STATE/kernel.env`, and its
+  scripts that run outside the sandbox (`sandbox.sh`, `snapshot.sh`) are its own;
+  the scripts that run inside (`node.sh`, the inside half of the link) come from
+  the checkout. A `kernel/` in a checkout runs that checkout and ignores
+  `CULTIVAR_ROOT`, so a value inherited from elsewhere cannot point it at
+  another. The kernel logs at start which files differ between the two.
 - `kernel/kernel.exs` is the kernel: one Elixir VM outside the sandbox, with a
   supervisor over the gateway, the outside half of the link in a cluster, the
   snapshots and the watchdog. It stops them on SIGTERM, the node first.

@@ -54,8 +54,11 @@
 
 set -eu
 
-ROOT="$(cd -P "$(dirname "$0")/.." && pwd -P)"
-ROOT_AS_GIVEN="$(cd "$(dirname "$0")/.." && pwd -L)"
+# The checkout, found as kernel/sandbox.sh finds it.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$HERE/SOURCE" ]; then GIVEN="${CULTIVAR_ROOT:?sandbox: the installed kernel needs CULTIVAR_ROOT}"; else GIVEN="$HERE/.."; fi
+ROOT="$(cd -P "$GIVEN" && pwd -P)"
+ROOT_AS_GIVEN="$(cd "$GIVEN" && pwd -L)"
 mkdir -p "$CULTIVAR_DATA"
 DATA="$(cd -P "$CULTIVAR_DATA" && pwd -P)"
 

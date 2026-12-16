@@ -29,13 +29,19 @@
 
 set -u
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# The checkout, found as kernel/sandbox.sh finds it.
+if [ -f "$HERE/SOURCE" ]; then
+  ROOT="$(cd "${CULTIVAR_ROOT:?snapshot: the installed kernel needs CULTIVAR_ROOT}" && pwd)"
+else
+  ROOT="$(cd "$HERE/.." && pwd)"
+fi
 STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
 DATA="${CULTIVAR_DATA:-$ROOT/data}"
 KEEP_DAYS="${CULTIVAR_SNAPSHOT_KEEP_DAYS:-30}"
 SNAPS="$STATE/snapshots"
 MIRROR="$STATE/mirror.git"
-IN="$ROOT/kernel/sandbox.sh"
+IN="$HERE/sandbox.sh"
 
 # Left out of the copy of the working tree: the git directory (the mirror keeps it), what is rebuilt from source, the
 # kernel files the node cannot change, and the data directory, which is copied on its own.

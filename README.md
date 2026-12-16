@@ -26,8 +26,8 @@ printf '%s' 'your-api-key' > ~/.cultivar/anthropic_key && chmod 600 ~/.cultivar/
 kernel/run.sh
 ```
 
-That starts the gateway, then the watchdog, which runs the node inside the
-sandbox. In another terminal:
+That starts the kernel in the foreground: the gateway, the snapshots and the
+watchdog, which runs the node inside the sandbox. In another terminal:
 
 ```sh
 nc -U data/console.sock
@@ -35,6 +35,34 @@ nc -U data/console.sock
 
 To try it with no model and no key: `CULTIVAR_BACKEND=fake kernel/run.sh`. The
 "model" is then a script: `eval: 1 + 1` runs code, anything else is echoed.
+
+### As a service
+
+To keep it running without a terminal, install the kernel as a service of your
+user (launchd on macOS, systemd on Linux):
+
+```sh
+kernel/install --service
+```
+
+That copies `kernel/` to `~/.cultivar/kernel` and runs it from there, so the
+kernel that holds your key is a copy you installed, outside the checkout. It
+starts at login and again whenever it stops; its output goes to
+`~/.cultivar/kernel.log`. The service gets the `PATH` you ran `kernel/install`
+with, so run it where `elixir` is the one you want.
+
+Settings go in `~/.cultivar/kernel.env`, one `NAME=value` to a line. A variable
+set in the kernel's environment wins over the file. `kernel/install` writes the
+file with `CULTIVAR_ROOT`, the checkout to run, and leaves an existing one alone.
+
+```sh
+kernel/ctl status     # also: start, stop, restart, logs
+```
+
+After you change `kernel/` (a `git pull`, say), run `kernel/install` again and
+then `kernel/ctl restart`. Until then the kernel logs, when it starts, which
+files of the checkout's `kernel/` differ from the copy it runs.
+`kernel/install --print-service` shows the service file without installing it.
 
 Every connection starts a **new conversation**. Its log (`data/logs/`) is created when you send
 the first message, and its id says when that was: `YYYYMMDD-HHMMSS-xxxxxxxx`, in UTC (for example
@@ -158,9 +186,9 @@ checks and loads it; DESIGN.md has the details.
 
 | Place | What | Who can touch it |
 | --- | --- | --- |
-| `~/.cultivar/` | the key, budget counters, usage log, gateway log; in a cluster, the shared secret and the link's log | you, the gateway and the link |
+| `~/.cultivar/` | the key, budget counters, usage log, gateway log, snapshots; the installed kernel, its settings (`kernel.env`) and its log; in a cluster, the shared secret and the link's log | you and the kernel |
 | `data/` | conversation logs, worktrees, `node.log`, `watchdog.log` | the node |
-| `kernel/`, `mix.exs`, `.github/` | gateway, sandbox, watchdog, smoke test, invariants, CI | you; read-only to the node |
+| `kernel/`, `mix.exs`, `.github/` | the kernel (gateway, link, watchdog), sandbox, smoke test, invariants, CI | you; read-only to the node |
 | everything else | the body: `lib/`, `priv/`, `test/` | the node, through the promoter |
 
 **The live checkout belongs to the node, including its git history.** Don't run
@@ -195,7 +223,8 @@ For the kernel (never passed to the node):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CULTIVAR_STATE` | `~/.cultivar` | the kernel's directory (the gateway's state, snapshots, the git mirror); must be outside the checkout |
+| `CULTIVAR_STATE` | `~/.cultivar` | the kernel's directory (the gateway's state, snapshots, the git mirror, the installed kernel); must be outside the checkout. Read from the environment only, not from `kernel.env` |
+| `CULTIVAR_ROOT` | the checkout `kernel/` is in | the checkout an installed kernel runs; `kernel/install` writes it to `kernel.env`. A `kernel/` in a checkout ignores it |
 | `ANTHROPIC_API_KEY` | unset | the Anthropic key, if not in `$CULTIVAR_STATE/anthropic_key` |
 | `CULTIVAR_GATEWAY_OPENAI_KEY` | unset | the key for an OpenAI-style provider, if not in `$CULTIVAR_STATE/openai_key` |
 | `CULTIVAR_GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com/v1` | base URL for Chat Completions calls; for DeepSeek, `https://api.deepseek.com` |
@@ -287,7 +316,7 @@ The comments in `ci.yml` explain how the runners are set up.
 ## Layout
 
 ```
-kernel/         frozen: run.sh, gateway, sandbox, link, watchdog, smoke test, invariants.
+kernel/         frozen: the kernel (gateway, link, watchdog), run.sh, install, ctl, sandbox, smoke test, invariants.
 lib/cultivar/   the body: everything the agent can rewrite.
 priv/           the system prompt.
 test/           unit, acceptance, sandbox and cluster tests.

@@ -4,6 +4,7 @@
 # It runs the kernel (kernel/kernel.exs): the gateway, which holds the API key,
 # the outside half of the link when there is a cluster, the snapshots, and the
 # watchdog, which runs the node inside the sandbox. All of them outside it.
+# kernel/install runs it as a service instead (see README.md).
 #
 # Usage: kernel/run.sh               (Ctrl-C stops everything)
 #
@@ -22,6 +23,7 @@
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export CULTIVAR_ROOT="$ROOT"
 export CULTIVAR_STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
 export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
 export CULTIVAR_CONSOLE_SOCKET="${CULTIVAR_CONSOLE_SOCKET:-$CULTIVAR_DATA/console.sock}"

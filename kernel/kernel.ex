@@ -13,15 +13,18 @@ defmodule CultivarKernel do
   @doc """
   Starts the kernel and returns when it has stopped. Stops the VM if the
   settings are wrong.
-  """
-  def main(_args) do
-    root = root()
-    state = state()
-    data = System.get_env("CULTIVAR_DATA") || Path.join(root, "data")
 
-    if String.starts_with?(state <> "/", root <> "/") do
-      stop("CULTIVAR_STATE (#{state}) must be outside the checkout, where the node cannot reach it.")
-    end
+  With `["check"]`, prints the settings it would run with, one `name=value` to a
+  line, and the files in which the checkout's kernel/ differs from this copy,
+  then returns without starting anything.
+  """
+  def main(["check"]) do
+    {root, state, data} = settings()
+    IO.puts("root=#{root}\nstate=#{state}\ndata=#{data}\ninstalled=#{installed?()}\ndrift=#{Enum.join(drift(root), ",")}")
+  end
+
+  def main(_args) do
+    {root, state, data} = settings()
 
     File.mkdir_p!(Path.join(state, "run"))
     File.chmod!(state, 0o700)
@@ -35,6 +38,11 @@ defmodule CultivarKernel do
       "CULTIVAR_CONSOLE_SOCKET" => System.get_env("CULTIVAR_CONSOLE_SOCKET") || Path.join(data, "console.sock"),
       "CULTIVAR_CONSOLE_PORT" => System.get_env("CULTIVAR_CONSOLE_PORT") || "0"
     })
+
+    case drift(root) do
+      [] -> :ok
+      files -> CultivarKernel.Log.say("kernel", "the checkout's kernel/ differs from this copy in #{Enum.join(files, ", ")}; kernel/install copies it")
+    end
 
     children = gateway(state) ++ link(state) ++ [CultivarKernel.Snapshots, CultivarKernel.Watchdog]
     {:ok, supervisor} = Supervisor.start_link(children, strategy: :one_for_one, name: CultivarKernel.Supervisor)
@@ -100,17 +108,81 @@ defmodule CultivarKernel do
     end
   end
 
+  # Returns {root, state, data}, with the environment completed from kernel.env. Stops the VM if they are wrong.
+  defp settings do
+    state = state()
+    read_settings(Path.join(state, "kernel.env"))
+    root = root()
+    data = System.get_env("CULTIVAR_DATA") || Path.join(root, "data")
+    File.dir?(root) || stop("the checkout #{root} does not exist")
+
+    if String.starts_with?(state <> "/", root <> "/") do
+      stop("CULTIVAR_STATE (#{state}) must be outside the checkout, where the node cannot reach it.")
+    end
+
+    {root, state, data}
+  end
+
+  # Sets each NAME=value of the file that the environment does not already set. Lines that are empty or start with #
+  # are skipped. A value is taken as it is written: no quotes, no variables.
+  defp read_settings(path) do
+    case File.read(path) do
+      {:ok, text} ->
+        for line <- String.split(text, "\n"), line = String.trim(line), line != "", not String.starts_with?(line, "#") do
+          case String.split(line, "=", parts: 2) do
+            [name, value] ->
+              name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/ || stop("#{path}: #{inspect(name)} is not a variable name")
+              System.get_env(name) || System.put_env(name, value)
+
+            _ ->
+              stop("#{path}: write each setting as NAME=value, not #{inspect(line)}")
+          end
+        end
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        stop("cannot read #{path}: #{inspect(reason)}")
+    end
+  end
+
+  @doc "Returns true if this is a copy kernel/install made, rather than the kernel/ of a checkout."
+  def installed?, do: File.exists?(Path.join(__DIR__, "SOURCE"))
+
+  # The files in which the checkout's kernel/ and this copy differ: none for the kernel/ of the checkout itself.
+  defp drift(root) do
+    checkout = Path.join(root, "kernel")
+
+    if installed?() and checkout != __DIR__ do
+      files = fn dir -> for {:ok, names} <- [File.ls(dir)], name <- names, File.regular?(Path.join(dir, name)), do: name end
+
+      (files.(__DIR__) ++ files.(checkout))
+      |> Enum.uniq()
+      |> List.delete("SOURCE")
+      |> Enum.sort()
+      |> Enum.reject(fn name -> File.read(Path.join(__DIR__, name)) == File.read(Path.join(checkout, name)) end)
+    else
+      []
+    end
+  end
+
   @doc "Stops every part, the node first, then the VM."
   def shutdown(supervisor) do
     Supervisor.stop(supervisor, :shutdown, 60_000)
     System.stop(0)
   end
 
-  @doc "Returns the checkout the node runs from."
+  @doc """
+  Returns the checkout the node runs from: for an installed copy, CULTIVAR_ROOT;
+  otherwise the checkout this kernel/ is in.
+  """
   def root do
-    case System.get_env("CULTIVAR_ROOT") do
-      root when root not in [nil, ""] -> Path.expand(root)
-      _ -> Path.expand("..", __DIR__)
+    # A kernel/ in a checkout ignores CULTIVAR_ROOT, so a value inherited from elsewhere cannot point it at another one.
+    case {installed?(), System.get_env("CULTIVAR_ROOT")} do
+      {false, _} -> Path.expand("..", __DIR__)
+      {true, root} when root not in [nil, ""] -> Path.expand(root)
+      {true, _} -> stop("the installed kernel needs CULTIVAR_ROOT, the checkout to run. kernel/install writes it to kernel.env.")
     end
   end
 
@@ -133,5 +205,18 @@ defmodule CultivarKernel do
   defp stop(message) do
     IO.puts(:stderr, "kernel: " <> message)
     System.halt(1)
+  end
+end
+
+defmodule CultivarKernel.Log do
+  @moduledoc false
+
+  @doc "Writes a line to standard output and to the data directory's watchdog.log."
+  def say(part, message) do
+    {{y, mo, d}, {h, mi, s}} = :calendar.local_time()
+    stamp = :io_lib.format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B", [y, mo, d, h, mi, s])
+    line = "[#{part} #{stamp}] #{message}\n"
+    IO.write(line)
+    File.write(Path.join(System.fetch_env!("CULTIVAR_DATA"), "watchdog.log"), line, [:append])
   end
 end

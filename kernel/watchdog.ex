@@ -6,19 +6,6 @@
 #   CULTIVAR_WATCHDOG_POLL_S    how often to look                   (default 2)
 #   CULTIVAR_SNAPSHOT_EVERY_S   time between snapshots              (default 900)
 
-defmodule CultivarKernel.Log do
-  @moduledoc false
-
-  @doc "Writes a line to standard output and to the data directory's watchdog.log."
-  def say(part, message) do
-    {{y, mo, d}, {h, mi, s}} = :calendar.local_time()
-    stamp = :io_lib.format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B", [y, mo, d, h, mi, s])
-    line = "[#{part} #{stamp}] #{message}\n"
-    IO.write(line)
-    File.write(Path.join(System.fetch_env!("CULTIVAR_DATA"), "watchdog.log"), line, [:append])
-  end
-end
-
 defmodule CultivarKernel.Snapshots do
   @moduledoc """
   Takes the snapshots that let any change inside the sandbox be undone, with
