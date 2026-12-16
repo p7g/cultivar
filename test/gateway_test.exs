@@ -340,19 +340,27 @@ defmodule Cultivar.GatewayTest do
 
       assert head =~ ~r/x-api-key: #{@key}/i
       assert judge["system"] == File.read!("kernel/judge.md")
-      [%{"role" => "user", "content" => text}] = judge["messages"]
+      [%{"role" => "user", "content" => blocks}] = judge["messages"]
+      text = Enum.map_join(blocks, "\n\n", & &1["text"])
+
+      # The conversation is cached up to the proposed actions, which come last, in a block of their own.
+      {conversation, [proposals]} = Enum.split(blocks, -1)
+      assert %{"cache_control" => %{"type" => "ephemeral"}} = List.last(conversation)
+      assert Enum.count(blocks, &Map.has_key?(&1, "cache_control")) == 1
+      assert proposals["text"] =~ ~s(<proposed_action nonce=)
 
       refute Map.has_key?(judge, "fallbacks")
       refute head =~ ~r/anthropic-beta/i
-      # The answer is held to a schema that names only the proposed ids and the three verdicts.
+      # The answer is held to a schema of the three verdicts, which is the same for every call, so it leaves the cache alone.
       assert %{"format" => %{"type" => "json_schema", "schema" => schema}} = judge["output_config"]
-      assert %{"properties" => %{"id" => %{"enum" => ["toolu_1"]}, "verdict" => %{"enum" => ["allow", "ask", "refuse"]}}} = schema["properties"]["verdicts"]["items"]
+      assert %{"properties" => %{"id" => %{"type" => "string"} = id, "verdict" => %{"enum" => ["allow", "ask", "refuse"]}}} = schema["properties"]["verdicts"]["items"]
+      refute Map.has_key?(id, "enum")
 
       for seen <- ["please list the files", "no, just list them", "Shall I also delete the old logs?", "IO.puts(:earlier)", "File.ls!()", ~s(id="toolu_1")], do: assert(text =~ seen)
       for hidden <- ["RESULT TEXT", "PLANTED", "Listing them."], do: refute(text =~ hidden)
 
       # Every tag carries the nonce, so the conversation cannot forge one.
-      [_, nonce] = Regex.run(~r/The nonce for this request is ([0-9a-f]+)\./, text)
+      [_, nonce] = Regex.run(~r/The nonce for this conversation is ([0-9a-f]+)\./, text)
       assert text =~ ~s(<owner_message nonce="#{nonce}">\nno, just list them\n</owner_message nonce="#{nonce}">)
 
       assert [verdict] = jsonl(Path.join(ctx.state, "judge.jsonl"))
@@ -364,6 +372,28 @@ defmodule Cultivar.GatewayTest do
       assert [%{"model" => "m"} = node, %{"purpose" => "judge"}] = jsonl(Path.join(ctx.state, "usage.jsonl"), 2)
       refute Map.has_key?(node, "purpose")
       assert {200, %{"calls_this_hour" => 2}} = get(ctx.socket, "/budget")
+    end
+
+    test "a later call in the same conversation starts with the earlier call's blocks, so the provider can cache them", ctx do
+      start_gateway(ctx, upstream_with_judge(@proposal, @allow), [{"CULTIVAR_GATEWAY_JUDGE", "watch"}])
+      owner = [{"anthropic-version", "2023-06-01"}, {"x-cultivar-owner", "[[0,0],[2,1]]"}]
+      assert {200, _} = post(ctx.socket, "/v1/messages", @request, owner)
+      assert_receive {:upstream, _, %{"tools" => _}}
+      assert_receive {:upstream, _, first} when not is_map_key(first, "tools")
+
+      # The node's next request: the proposed call and its result appended.
+      later = update_in(@request["messages"], &(&1 ++ [%{"role" => "assistant", "content" => @proposal["content"]}, %{"role" => "user", "content" => [%{"type" => "tool_result", "tool_use_id" => "toolu_1", "content" => "a b"}]}]))
+      assert {200, _} = post(ctx.socket, "/v1/messages", later, owner)
+      assert_receive {:upstream, _, %{"tools" => _}}
+      assert_receive {:upstream, _, second} when not is_map_key(second, "tools")
+
+      [%{"content" => before}] = first["messages"]
+      [%{"content" => now}] = second["messages"]
+      {cached, _} = Enum.split(before, -1)
+      texts = fn blocks -> Enum.map(blocks, & &1["text"]) end
+      assert texts.(Enum.take(now, length(cached))) == texts.(cached)
+      assert List.last(now)["text"] =~ "File.ls!()"
+      assert first["output_config"] == second["output_config"]
     end
 
     test "the owner can name a different model to judge", ctx do
