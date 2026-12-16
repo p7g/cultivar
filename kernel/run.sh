@@ -40,8 +40,10 @@ stop() {
   [ -n "$WATCHDOG" ] && kill "$WATCHDOG" 2>/dev/null && wait "$WATCHDOG" 2>/dev/null
   for helper in "$GATEWAY" "$LINK"; do
     if [ -n "$helper" ]; then
-      pkill -P "$helper" 2>/dev/null
+      # Stop the restart loop before what it runs, so it cannot start a new copy that nothing then stops.
+      children="$(pgrep -P "$helper")"
       kill "$helper" 2>/dev/null
+      [ -n "$children" ] && kill $children 2>/dev/null
     fi
   done
   exit 0
@@ -52,9 +54,11 @@ if [ "${CULTIVAR_BACKEND:-anthropic}" != "fake" ]; then
   socket="$CULTIVAR_STATE/run/gateway.sock"
   rm -f "$socket"
   # Restarted if it ever exits. Its budget counters are on disk, so nothing is lost.
+  # Ctrl-C reaches every process started here. `+Bi` makes the VM ignore it, as it would otherwise exit through its
+  # break menu and be restarted while `stop` runs. `stop` ends it with SIGTERM instead.
   (
     while true; do
-      CULTIVAR_GATEWAY_LISTEN="unix:$socket" elixir "$ROOT/kernel/gateway.exs" >>"$CULTIVAR_STATE/gateway.log" 2>&1
+      CULTIVAR_GATEWAY_LISTEN="unix:$socket" elixir --erl "+Bi" "$ROOT/kernel/gateway.exs" >>"$CULTIVAR_STATE/gateway.log" 2>&1
       [ $? -eq 1 ] && [ ! -S "$socket" ] && exit 1
       sleep 2
     done
@@ -85,7 +89,7 @@ if [ -n "${CULTIVAR_CLUSTER_NAME:-}" ]; then
   echo "$started" >>"$CULTIVAR_STATE/link.log"
   (
     while true; do
-      elixir "$ROOT/kernel/link.exs" outside >>"$CULTIVAR_STATE/link.log" 2>&1 && true
+      elixir --erl "+Bi" "$ROOT/kernel/link.exs" outside >>"$CULTIVAR_STATE/link.log" 2>&1 && true
       [ $? -eq 2 ] && exit 2
       sleep 2
     done
