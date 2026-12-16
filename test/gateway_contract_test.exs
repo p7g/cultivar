@@ -42,4 +42,31 @@ defmodule Cultivar.GatewayContractTest do
     assert {200, _} = post(ctx.socket, "/chat/completions", openai)
     assert_receive {:upstream, _, ^openai}
   end
+
+  # The gateway's judge compares each proposed call with the owner's messages, which the backends mark in a header.
+  test "the judge sees the messages the backends mark as the owner's, and not the others", ctx do
+    proposal = %{"content" => [%{"type" => "tool_use", "id" => "toolu_1", "name" => "eval", "input" => %{"code" => "1"}}]}
+    call = %{"id" => "call_1", "type" => "function", "function" => %{"name" => "eval", "arguments" => ~s({"code":"1"})}}
+    chat = %{"choices" => [%{"message" => %{"role" => "assistant", "content" => "", "tool_calls" => [call]}}]}
+
+    events = [
+      %{"id" => "a", "type" => "message", "source" => "console", "body" => %{"text" => "list the files"}},
+      %{"id" => "b", "type" => "message", "source" => "webhook", "body" => %{"text" => "PLANTED"}}
+    ]
+
+    view = %{system: "s", messages: Cultivar.Context.messages(events)}
+
+    for {backend, reply, opts} <- [{Cultivar.Model.Anthropic, proposal, []}, {Cultivar.Model.OpenAI, chat, [model_id: "d"]}] do
+      upstream = upstream_with_judge(reply, %{"content" => [%{"type" => "text", "text" => "{}"}], "choices" => [%{"message" => %{"content" => "{}"}}]})
+      pid = start_gateway(ctx, upstream, [{"CULTIVAR_GATEWAY_JUDGE", "watch"}, {"CULTIVAR_GATEWAY_OPENAI_KEY", "k"}, {"CULTIVAR_GATEWAY_OPENAI_UPSTREAM", upstream}])
+      T.with_env(:api_socket, ctx.socket, fn -> assert {:ok, %{evals: [_]}} = backend.complete(view, opts) end)
+
+      assert_receive {:upstream, _, %{"tools" => _}}
+      assert_receive {:upstream, _, judge} when not is_map_key(judge, "tools")
+      text = judge["messages"] |> List.last() |> Map.fetch!("content")
+      assert text =~ ~r/<owner_message nonce="[0-9a-f]+">\nlist the files\n/, inspect(backend)
+      refute text =~ "PLANTED", inspect(backend)
+      stop_gateway(pid)
+    end
+  end
 end

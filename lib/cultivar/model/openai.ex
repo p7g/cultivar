@@ -59,21 +59,38 @@ defmodule Cultivar.Model.OpenAI do
   def complete(view), do: complete(view, [])
 
   def complete(view, opts) do
-    with {:ok, response} <- post("/chat/completions", to_wire(view, opts)), do: from_wire(response)
+    {body, owner} = wire(view, opts)
+    with {:ok, response} <- post("/chat/completions", body, owner), do: from_wire(response)
   end
 
   @doc "Translates a view into a Chat Completions request body."
-  def to_wire(%{system: system, messages: messages}, opts \\ []) do
+  def to_wire(view, opts \\ []), do: view |> wire(opts) |> elem(0)
+
+  # Marks a message as the owner's while the request is built; `wire/2` takes it off again.
+  @owner_key "__owner"
+
+  @doc """
+  Returns `{body, owner}`: the request body `to_wire/2` gives, and where in it
+  the owner's own messages are, as `[message index, 0]` pairs (a message here is
+  one block). The gateway's judge reads the pairs from the x-cultivar-owner header.
+  """
+  def wire(%{system: system, messages: messages}, opts \\ []) do
+    wired = [%{"role" => "system", "content" => non_empty(system)} | messages |> Enum.map(&wire_message/1) |> arrange()]
+    owner = for {message, i} <- Enum.with_index(wired), message[@owner_key], do: [i, 0]
+
     body = %{
       "model" => opts[:model_id] || Cultivar.Config.get(:model_id),
-      "messages" => [%{"role" => "system", "content" => non_empty(system)} | messages |> Enum.map(&wire_message/1) |> arrange()],
+      "messages" => Enum.map(wired, &Map.delete(&1, @owner_key)),
       "tools" => [@eval_tool]
     }
 
-    case opts[:max_tokens] || Cultivar.Config.get(:max_output_tokens) do
-      nil -> body
-      limit -> Map.put(body, "max_tokens", limit)
-    end
+    body =
+      case opts[:max_tokens] || Cultivar.Config.get(:max_output_tokens) do
+        nil -> body
+        limit -> Map.put(body, "max_tokens", limit)
+      end
+
+    {body, owner}
   end
 
   # A reply that came from this API goes back exactly as it arrived.
@@ -105,7 +122,10 @@ defmodule Cultivar.Model.OpenAI do
     {:assistant, message, Enum.map(evals, & &1["id"])}
   end
 
-  defp wire_message(%{role: "user", text: text}), do: {:user, %{"role" => "user", "content" => non_empty(text)}}
+  defp wire_message(%{role: "user", text: text} = message) do
+    wired = %{"role" => "user", "content" => non_empty(text)}
+    {:user, if(message[:owner], do: Map.put(wired, @owner_key, true), else: wired)}
+  end
   defp wire_message(%{role: "result", id: id, text: text}), do: {:tool, id, %{"role" => "tool", "tool_call_id" => id, "content" => non_empty(text)}}
 
   # The API wants the results of an assistant message's tool calls directly after
@@ -167,8 +187,8 @@ defmodule Cultivar.Model.OpenAI do
   # A 429 (rate limited) and the transient 5xx answers are tried again, up to four
   # attempts, with pauses of 2s, 8s and 18s (`Cultivar.Model.retry_pause/1`; tests shorten them with the
   # `:retry_base_ms` setting). Every other status is returned at once.
-  defp post(path, body, attempt \\ 1) do
-    case request(path, JSON.encode!(body)) do
+  defp post(path, body, owner, attempt \\ 1) do
+    case request(path, JSON.encode!(body), owner) do
       {:ok, {{_, 200, _}, _headers, response}} ->
         case JSON.decode(response) do
           {:ok, decoded} -> {:ok, decoded}
@@ -177,7 +197,7 @@ defmodule Cultivar.Model.OpenAI do
 
       {:ok, {{_, status, _}, _headers, _response}} when status in [429, 500, 502, 503] and attempt < 4 ->
         Process.sleep(Cultivar.Model.retry_pause(attempt))
-        post(path, body, attempt + 1)
+        post(path, body, owner, attempt + 1)
 
       {:ok, {{_, status, _}, _headers, response}} ->
         {:error, {:http, status, response}}
@@ -189,7 +209,8 @@ defmodule Cultivar.Model.OpenAI do
 
   @profile :cultivar_gateway
 
-  defp request(path, json) do
+  # The x-cultivar-owner header goes only to the gateway, which reads it and does not pass it on.
+  defp request(path, json, owner) do
     case Cultivar.Config.get(:api_socket) do
       nil ->
         url = String.to_charlist(Cultivar.Config.get(:api_base) <> path)
@@ -201,7 +222,8 @@ defmodule Cultivar.Model.OpenAI do
         # The host name is ignored: the connection goes to the socket file. No credentials: the gateway adds them.
         :inets.start(:httpc, profile: @profile)
         :ok = :httpc.set_options([ipfamily: :local, unix_socket: String.to_charlist(socket)], @profile)
-        :httpc.request(:post, {String.to_charlist("http://gateway" <> path), [], ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000], [body_format: :binary], @profile)
+        headers = [{~c"x-cultivar-owner", String.to_charlist(JSON.encode!(owner))}]
+        :httpc.request(:post, {String.to_charlist("http://gateway" <> path), headers, ~c"application/json", json}, [timeout: 600_000, connect_timeout: 15_000], [body_format: :binary], @profile)
     end
   end
 

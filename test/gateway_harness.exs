@@ -88,13 +88,34 @@ defmodule Cultivar.GatewayHarness do
   end
 
   defp upstream_loop(listener, test, status, payload) do
+    upstream_loop(listener, test, fn _body -> {status, payload} end)
+  end
+
+  # Model calls (they declare tools) get `model_reply`; the judge's calls (they do not) get `judge_reply`. Both are reported.
+  def upstream_with_judge(model_reply, judge_reply) do
+    {:ok, listener} = T.loopback_listen([:binary, packet: :raw, active: false, reuseaddr: true])
+    {:ok, port} = :inet.port(listener)
+    test = self()
+    answer = fn body -> {200, JSON.encode!(if(is_map(body) and Map.has_key?(body, "tools"), do: model_reply, else: judge_reply))} end
+    spawn_link(fn -> upstream_loop(listener, test, answer) end)
+    "http://127.0.0.1:#{port}"
+  end
+
+  defp upstream_loop(listener, test, answer) when is_function(answer) do
     {:ok, conn} = :gen_tcp.accept(listener)
     {head, body, raw} = read_request(conn, "")
     send(test, {:upstream, head, body})
     send(test, {:upstream_raw, raw})
+    {status, payload} = answer.(body)
     :gen_tcp.send(conn, "HTTP/1.1 #{status} X\r\ncontent-type: application/json\r\ncontent-length: #{byte_size(payload)}\r\nconnection: close\r\n\r\n#{payload}")
     :gen_tcp.close(conn)
-    upstream_loop(listener, test, status, payload)
+    upstream_loop(listener, test, answer)
+  end
+
+  @doc "Waits until `file` holds at least `n` lines, and returns them decoded."
+  def jsonl(file, n \\ 1) do
+    wait_for(fn -> File.exists?(file) and length(File.read!(file) |> String.split("\n", trim: true)) >= n end)
+    file |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
   end
 
   defp read_request(conn, acc) do

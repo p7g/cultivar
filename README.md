@@ -205,6 +205,8 @@ For the kernel (never passed to the node):
 | `CULTIVAR_GATEWAY_TOOLS` | none | kinds of provider-run tool the node may ask for, such as `web_search,web_fetch`. By default the gateway refuses every tool the provider would run itself, because it is a way out of the sandbox |
 | `CULTIVAR_GATEWAY_BETAS` | none | `anthropic-beta` values the node may send |
 | `CULTIVAR_GATEWAY_FIELDS` | none | extra top-level request fields the node may send, beyond the ones the gateway knows |
+| `CULTIVAR_GATEWAY_JUDGE` | `off` | `watch`: judge every tool call a model asks for against the owner's messages, and append the verdict to `$CULTIVAR_STATE/judge.jsonl` without enforcing it (see docs/judged-authority.md). Each judgement is one more model call, counted in the budget |
+| `CULTIVAR_GATEWAY_JUDGE_MODEL` | the judged call's model | the model that judges |
 | `CULTIVAR_CLUSTER_NAME` | unset | this node's name in a cluster, such as `mac`. Setting it turns the cluster on |
 | `CULTIVAR_CLUSTER_LISTEN` | none | `address:port` the other machines connect to. An address of this machine, not a name and not `0.0.0.0` |
 | `CULTIVAR_CLUSTER_PEERS` | none | the other machines, as `name=host:port,name=host:port`. The node is told the names only |

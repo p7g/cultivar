@@ -335,4 +335,13 @@ defmodule Cultivar.Model.OpenAITest do
       File.rm(path)
     end
   end
+
+  test "says which messages of the request are the owner's, and leaves no mark in the body" do
+    view = %{system: "sys", messages: [%{role: "user", text: "a", owner: true}, %{role: "user", text: "from a webhook"}, %{role: "user", text: "b", owner: true}]}
+
+    {body, owner} = OpenAI.wire(view, model_id: "d")
+    assert owner == [[1, 0], [3, 0]]
+    assert ["sys", "a", "from a webhook", "b"] = Enum.map(body["messages"], & &1["content"])
+    refute JSON.encode!(body) =~ "__owner"
+  end
 end

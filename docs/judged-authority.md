@@ -267,10 +267,14 @@ content.
 
 Each step leaves the system working and no less safe than before.
 
-1. **The judge, watching only.** The current gateway judges every eval and
-   records the verdicts, but enforces nothing. The taint gate stays on. This
+1. **The judge, watching only.** Built. The current gateway judges every eval
+   and records the verdicts, but enforces nothing. The taint gate stays on. This
    measures how often the judge would refuse or ask, and what it costs, before
-   anything depends on it.
+   anything depends on it. Turn it on with `CULTIVAR_GATEWAY_JUDGE=watch`; the
+   verdicts are in `$CULTIVAR_STATE/judge.jsonl`. Until step 4 the node says
+   which messages are the owner's, and once a conversation is compacted the
+   owner's earlier messages are no longer in the request. Each record says
+   whether the conversation was compacted, so we can see how much that costs.
 2. **Snapshots from outside.** The kernel takes the snapshots floor item 3
    needs. They have to exist before the taint gate goes.
 3. **The kernel as one Elixir application,** started by the service manager.
