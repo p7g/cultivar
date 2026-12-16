@@ -365,7 +365,7 @@ defmodule Cultivar.CompactTest do
     defp thinking_reply(text, tag, ok \\ true) do
       sha = Cultivar.Model.Anthropic.system_sha("sys")
       content = [%{"type" => "thinking", "thinking" => tag, "signature" => "sig-" <> tag}, %{"type" => "text", "text" => text}]
-      ev("assistant", %{"text" => text, "evals" => [], "seen" => nil}, %{"content" => content, "system_sha" => sha, "reasoning_ok" => ok})
+      ev("assistant", %{"text" => text, "evals" => [], "seen" => nil}, %{"content" => content, "system_sha" => sha, "tools_sha" => Cultivar.Model.Anthropic.tools_sha(), "reasoning_ok" => ok})
     end
 
     test "replies made before the latest compaction lose their reasoning on the wire; later ones keep it" do

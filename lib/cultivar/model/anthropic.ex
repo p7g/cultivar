@@ -32,6 +32,8 @@ defmodule Cultivar.Model.Anthropic do
     }
   }
 
+  @tools [@eval_tool]
+
   @impl true
   def complete(view), do: complete(view, [])
 
@@ -40,11 +42,13 @@ defmodule Cultivar.Model.Anthropic do
   which lets a check (a tiny output limit, say) run without touching the node's settings.
   """
   def complete(view, opts) do
-    with {:ok, response, clean?} <- send_messages(to_wire(view, opts)) do
-      # Remember which system prompt this reply was made under, and whether the request was sent as built.
+    body = to_wire(view, opts)
+
+    with {:ok, response, clean?} <- send_messages(body) do
+      # Remember which system prompt and tools this reply was made under, and whether the request was sent as built.
       # A reply's reasoning is bound to the exact prefix it was made under, so one made by the fallback
       # (which drops all reasoning) must never have its own reasoning sent later. See `wire_message/2`.
-      extra = %{"system_sha" => system_sha(view.system), "reasoning_ok" => clean?}
+      extra = %{"system_sha" => system_sha(view.system), "tools_sha" => tools_sha(body["tools"]), "reasoning_ok" => clean?}
       {:ok, response |> from_wire() |> update_in([:extra], &Map.merge(&1, extra))}
     end
 
@@ -114,8 +118,8 @@ defmodule Cultivar.Model.Anthropic do
       "model" => opts[:model_id] || Cultivar.Config.get(:model_id),
       "max_tokens" => opts[:max_tokens] || Cultivar.Config.get(:max_output_tokens) || 16_000,
       "system" => system_blocks(system, view[:system_shared]),
-      "tools" => [@eval_tool],
-      "messages" => messages |> Enum.map(&wire_message(&1, system_sha(system))) |> merge_turns() |> mark_last_message()
+      "tools" => @tools,
+      "messages" => messages |> Enum.map(&wire_message(&1, {system_sha(system), tools_sha(@tools)})) |> merge_turns() |> mark_last_message()
     }
   end
 
@@ -170,9 +174,9 @@ defmodule Cultivar.Model.Anthropic do
   end
 
   # Replies that came from this API go back exactly as they arrived, with one
-  # exception. A reasoning block is only valid under the system prompt it was
-  # made with, and this system's prompt changes only when `priv/prompt.md` is edited.
-  # Blocks made under a different prompt (or before this was recorded) are left out.
+  # exception. A reasoning block is only valid under the prefix it was made with:
+  # the tools and the system prompt, which change only when a promotion changes them.
+  # Blocks made under a different prompt or different tools (or before either was recorded) are left out.
   # Also left out: a reply made by the fallback (`reasoning_ok` false), whose reasoning is bound to a request that had none.
   # The same for a reply made before the latest compaction (`stale_reasoning`, set by `Cultivar.Context`): it was
   # made under the whole earlier conversation, which the request no longer holds. Sending it would be refused
@@ -186,8 +190,9 @@ defmodule Cultivar.Model.Anthropic do
     {"assistant", if(kept == [], do: [text_block("")], else: kept)}
   end
 
-  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra} = message, sha) do
-    {"assistant", if(extra["system_sha"] == sha and message[:stale_reasoning] != true and extra["reasoning_ok"] != false, do: content, else: without_thinking(content))}
+  defp wire_message(%{role: "assistant", extra: %{"content" => [_ | _] = content} = extra} = message, {system_sha, tools_sha}) do
+    same_prefix? = extra["system_sha"] == system_sha and extra["tools_sha"] == tools_sha
+    {"assistant", if(same_prefix? and message[:stale_reasoning] != true and extra["reasoning_ok"] != false, do: content, else: without_thinking(content))}
   end
 
   defp wire_message(%{role: "assistant", text: text, evals: evals}, _sha) do
@@ -206,6 +211,9 @@ defmodule Cultivar.Model.Anthropic do
 
   @doc "A short fingerprint of a system prompt, stored with each reply made under it."
   def system_sha(system), do: :crypto.hash(:sha256, system) |> Base.encode16(case: :lower) |> binary_part(0, 16)
+
+  @doc "A short fingerprint of a list of tool definitions, stored with each reply made under it. Defaults to the tools this backend sends."
+  def tools_sha(tools \\ @tools), do: :crypto.hash(:sha256, :erlang.term_to_binary(tools, [:deterministic])) |> Base.encode16(case: :lower) |> binary_part(0, 16)
 
   # The API wants alternating turns, with tool results first in a user turn.
   defp merge_turns(turns) do

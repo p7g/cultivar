@@ -115,19 +115,19 @@ defmodule Cultivar.CutOffTest do
 
     test "Anthropic: a reply of reasoning blocks only goes back as plain text, without reasoning, before the note" do
       content = [%{"type" => "thinking", "thinking" => "cut in the mid", "signature" => "sig"}]
-      view = %{system: "sys", messages: [%{role: "user", text: "go"}, %{role: "assistant", text: "", evals: [], extra: %{"content" => content, "truncated" => true, "system_sha" => @sha}}, %{role: "user", text: Cultivar.Context.cut_off_note()}]}
+      view = %{system: "sys", messages: [%{role: "user", text: "go"}, %{role: "assistant", text: "", evals: [], extra: %{"content" => content, "truncated" => true, "system_sha" => @sha, "tools_sha" => Anthropic.tools_sha()}}, %{role: "user", text: Cultivar.Context.cut_off_note()}]}
       assert [%{"role" => "user"}, %{"role" => "assistant", "content" => [%{"type" => "text", "text" => "(empty)"}]}, %{"role" => "user", "content" => [%{"type" => "text", "text" => "[your previous" <> _}]}] = Anthropic.to_wire(view)["messages"]
     end
 
     test "Anthropic: a cut-off reply with a tool call keeps the call, so its failed result has something to answer" do
       content = [%{"type" => "thinking", "thinking" => "..", "signature" => "s"}, %{"type" => "text", "text" => ""}, %{"type" => "tool_use", "id" => "t1", "name" => "eval", "input" => %{}}]
-      view = %{system: "sys", messages: [%{role: "user", text: "go"}, %{role: "assistant", text: "", evals: [%{"id" => "t1", "code" => ""}], extra: %{"content" => content, "truncated" => true, "system_sha" => @sha}}, %{role: "result", id: "t1", ok: false, text: "error: not run"}, %{role: "user", text: Cultivar.Context.cut_off_note()}]}
+      view = %{system: "sys", messages: [%{role: "user", text: "go"}, %{role: "assistant", text: "", evals: [%{"id" => "t1", "code" => ""}], extra: %{"content" => content, "truncated" => true, "system_sha" => @sha, "tools_sha" => Anthropic.tools_sha()}}, %{role: "result", id: "t1", ok: false, text: "error: not run"}, %{role: "user", text: Cultivar.Context.cut_off_note()}]}
       assert [_, %{"role" => "assistant", "content" => [%{"type" => "tool_use", "id" => "t1"}]}, %{"role" => "user", "content" => [%{"type" => "tool_result", "tool_use_id" => "t1"}, %{"type" => "text"}]}] = Anthropic.to_wire(view)["messages"]
     end
 
     test "Anthropic: a reply that is not cut off keeps its reasoning" do
       content = [%{"type" => "thinking", "thinking" => "x", "signature" => "sig"}, %{"type" => "text", "text" => "done"}]
-      view = %{system: "sys", messages: [%{role: "user", text: "go"}, %{role: "assistant", text: "done", evals: [], extra: %{"content" => content, "system_sha" => @sha}}]}
+      view = %{system: "sys", messages: [%{role: "user", text: "go"}, %{role: "assistant", text: "done", evals: [], extra: %{"content" => content, "system_sha" => @sha, "tools_sha" => Anthropic.tools_sha()}}]}
       assert [_, %{"content" => [%{"type" => "thinking", "signature" => "sig"}, %{"type" => "text", "text" => "done"}]}] = Anthropic.to_wire(view)["messages"]
     end
 
