@@ -221,6 +221,118 @@ Supervision keeps one failing part from taking down the others, and an approved
 kernel change can be hot-loaded. The kernel keeps to the standard library, as
 the gateway does now.
 
+### What it is today
+
+`kernel/run.sh` starts three kinds of process and keeps them running with shell
+loops:
+
+- the gateway, `elixir kernel/gateway.exs` (900 lines), restarted if it exits;
+- the outside half of the link, `elixir kernel/link.exs outside`, when there is
+  a cluster;
+- the watchdog, `kernel/watchdog.sh`, which starts the node through
+  `kernel/sandbox.sh`, watches its heartbeat, resets the source to `last-good`
+  after a failure, and runs `kernel/snapshot.sh`.
+
+It runs in the foreground of a terminal, and Ctrl-C stops it. Nothing starts it
+again after a reboot, and closing the terminal stops the node. Its settings
+come from the environment it was started in.
+
+### The design
+
+**One BEAM, compiled from source when it starts.** `kernel/kernel.exs` compiles
+the kernel's modules from `kernel/*.ex` into memory and starts the supervision
+tree, the way `kernel/gateway.exs` compiles itself now. We use no Mix project:
+the kernel has no dependencies, and a build directory is one more place whose
+contents have to be trusted. Compiling about 1,500 lines takes a second or two
+at start. The VM runs without distribution until step 8.
+
+**The tree, one-for-one:**
+
+```
+Kernel.Supervisor
+├── Kernel.Gateway        the HTTP proxy on its socket, with Budget and Judge under it
+├── Kernel.Link           the outside half of the link, only with a cluster
+├── Kernel.Snapshots      takes snapshots on a timer and when asked
+└── Kernel.Watchdog       runs the node, watches its heartbeat, recovers it
+```
+
+A crash in one restarts that one. The gateway keeps its counters on disk, so a
+restart loses nothing; the watchdog keeps the node running while the gateway
+restarts. If the whole VM dies, the service manager starts it again.
+
+**What stays a shell script.** `kernel/sandbox.sh`, `kernel/sandbox_macos.sh`
+and `kernel/node.sh` set up the sandbox and `exec` into it; they have to be
+programs the kernel runs. `kernel/snapshot.sh` stays too, run by
+`Kernel.Snapshots`: it is mostly `cp` and `git`, and the tests and the owner
+can run it by hand. The inside half of the link stays an `.exs` that node.sh
+starts.
+
+**The node as a port.** `Kernel.Watchdog` starts the node with
+`Port.open({:spawn_executable, "kernel/sandbox.sh"}, ...)` and stops it by its
+process id, first with TERM and then KILL, as watchdog.sh does. Every git
+command on the checkout still runs inside the sandbox. A node outlives the VM
+that started it, so a kernel that starts reads `data/node.pid` and stops any
+node left from a kernel that died. Otherwise a restart after a crash would run
+two nodes on one checkout.
+
+**Where the kernel runs from: an installed copy.** `kernel/install` copies
+`kernel/` to `$CULTIVAR_STATE/kernel/` and the service runs that copy. The
+checkout's `kernel/` is then only the source the owner installs from. Today
+the running kernel reads its files from the checkout, which is safe only
+because the sandbox mounts `kernel/` read-only and the promoter refuses changes
+there. A watchdog that runs `git reset --hard` on that checkout, at a tag the
+node can move, should not also be running code from it. Step 5 needs this
+anyway: there the kernel applies an approved change to its own tree. The cost
+is one more step when the owner updates the kernel by hand: install, then
+restart. The installed tree records the commit it came from, and the kernel
+logs a warning at start when the checkout's `kernel/` differs from it.
+
+**Settings in a file.** A service does not inherit the owner's shell, so its
+settings move to `$CULTIVAR_STATE/kernel.env`: lines of `NAME=value`, read at
+start. A variable set in the environment overrides the file, so tests and
+`kernel/run.sh` work as they do now. The file is outside the checkout, where
+the node cannot reach it, which `.flox/` and `mix.exs` are not. The keys stay
+in their own files.
+
+**Started by the service manager.** `kernel/install --service` writes a
+launchd agent (`~/Library/LaunchAgents/org.cultivar.kernel.plist`, with
+`KeepAlive`) or a systemd user unit (`~/.config/systemd/user/cultivar.service`,
+with `Restart=always`) and loads it. It records the `PATH` it was run with,
+so the service finds the same `elixir` the owner's shell does, flox's included.
+It is an agent of the owner's user, not a system daemon: the kernel needs the
+owner's home and nothing more. Logs go to `$CULTIVAR_STATE/kernel.log`.
+`kernel/ctl` wraps the service manager: `start`, `stop`, `restart`, `status`,
+`logs`.
+
+**`kernel/run.sh` stays,** as the way to run the kernel in the foreground: for
+the tests, for CI, and for an owner who does not want a service. It becomes a
+few lines that run `kernel/kernel.exs` from the checkout. The sandbox and
+acceptance tests keep using it, so they cover the new kernel unchanged.
+
+**The console is unchanged in this step.** The node still serves
+`data/console.sock`. Step 4 moves it into the kernel, which is the reason the
+kernel has to be one long-running program first.
+
+### Order within the step
+
+Each part is its own commit, and the suite passes after each:
+
+1. `kernel/kernel.exs` and the supervisor. The gateway's modules move from
+   `gateway.exs` into `kernel/gateway.ex`, supervised. `run.sh` starts the
+   kernel, which still starts `watchdog.sh` as a port.
+2. The watchdog and the snapshot timer in Elixir. `watchdog.sh` goes.
+3. The outside half of the link under the supervisor.
+4. `kernel.env`, `kernel/install`, `kernel/ctl` and the service files.
+
+### Questions for the owner
+
+- **An installed copy, or the checkout.** The design runs an installed copy.
+  Running from the checkout saves the install step, until step 5.
+- **Who installs the service.** The design has `kernel/install --service` do
+  it. The README could instead explain how, and leave it to the owner.
+- **Settings.** The design moves them to `kernel.env`. This instance keeps its
+  limits in `.flox/env/manifest.toml`, and would move them there.
+
 ## Several nodes
 
 Each machine runs its own kernel, so each node's evals are judged by its own
@@ -296,6 +408,7 @@ Each step leaves the system working and no less safe than before.
    else the node can change is copied copy-on-write. The `kernel/snapshot.sh`
    entry in DESIGN.md has the details.
 3. **The kernel as one Elixir application,** started by the service manager.
+   Designed, not built: see "The kernel as one program" above.
 4. **The kernel serves the console:** it relays lines, records the owner's,
    and shows approvals in the terminal.
 5. **Kernel changes through approvals,** with the kernel's automatic fallback.
