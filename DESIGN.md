@@ -420,7 +420,10 @@ Decisions taken, and who builds them:
    when it has read untrusted content, which taints the receiving log like any
    untrusted source. `ask` does not return the reply of a tainted log to an
    eval. (A log's home being fixed by the source that starts it is not built:
-   a log is on the node that first wrote it.)
+   a log is on the node that first wrote it.) A loop hands work to a
+   conversation on its own node the same way, through
+   `Cultivar.Conversations.tell/2` and `ask/3`, which accept only conversation
+   ids so that the owner can open what was started.
 4. **Keys and budgets stay per machine.** Each machine runs its own gateway.
 5. **Peers that go quiet.** A peer whose connection closes is noticed at once.
    One that goes silent (a sleeping laptop) is noticed after about
