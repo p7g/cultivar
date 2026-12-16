@@ -14,7 +14,7 @@ defmodule Cultivar.Model.AnthropicTest do
         role: "assistant",
         text: "",
         evals: [],
-        extra: %{"system_sha" => Anthropic.system_sha("sys"), "content" => [%{"type" => "thinking", "thinking" => "..", "signature" => "s"}, %{"type" => "text", "text" => "done"}]}
+        extra: %{"system_sha" => Anthropic.system_sha("sys"), "tools_sha" => Anthropic.tools_sha(), "content" => [%{"type" => "thinking", "thinking" => "..", "signature" => "s"}, %{"type" => "text", "text" => "done"}]}
       }
     ]
   }
@@ -102,7 +102,7 @@ defmodule Cultivar.Model.AnthropicTest do
 
     test "a trailing thinking block is skipped, since it cannot carry a breakpoint" do
       content = [%{"type" => "text", "text" => "t"}, %{"type" => "thinking", "thinking" => "..", "signature" => "s"}]
-      extra = %{"content" => content, "system_sha" => Anthropic.system_sha("s")}
+      extra = %{"content" => content, "system_sha" => Anthropic.system_sha("s"), "tools_sha" => Anthropic.tools_sha()}
       view = %{system: "s", messages: [%{role: "user", text: "q"}, %{role: "assistant", text: "", evals: [], extra: extra}]}
       assert [_, %{"content" => [%{"text" => "t", "cache_control" => _}, %{"type" => "thinking"} = thinking]}] = Anthropic.to_wire(view)["messages"]
       refute Map.has_key?(thinking, "cache_control")
@@ -131,7 +131,7 @@ defmodule Cultivar.Model.AnthropicTest do
     end
   end
 
-  describe "reasoning blocks and a changing system prompt" do
+  describe "reasoning blocks and a changing system prompt or tools" do
     # The API rejects a request that carries a reasoning block made under a different system
     # prompt, and this system's prompt changes when a promotion edits priv/prompt.md. The first
     # promotion that changed the prompt broke its own conversation.
@@ -139,12 +139,26 @@ defmodule Cultivar.Model.AnthropicTest do
     @redacted %{"type" => "redacted_thinking", "data" => "opaque"}
     @use %{"type" => "tool_use", "id" => "t1", "name" => "eval", "input" => %{"code" => "1"}}
 
-    defp reply_under(system, content), do: %{role: "assistant", text: "", evals: [], extra: %{"content" => content, "system_sha" => system && Anthropic.system_sha(system)}}
+    defp reply_under(system, content, tools \\ nil) do
+      extra = %{"content" => content, "system_sha" => system && Anthropic.system_sha(system), "tools_sha" => Anthropic.tools_sha(tools || Anthropic.to_wire(%{system: "", messages: []})["tools"])}
+      %{role: "assistant", text: "", evals: [], extra: extra}
+    end
     defp assistant_blocks(view), do: Enum.find(Anthropic.to_wire(view)["messages"], &(&1["role"] == "assistant"))["content"] |> Enum.map(&Map.delete(&1, "cache_control"))
 
     test "are sent back unchanged while the system prompt is the one they were made under" do
       view = %{system: "prompt v1", messages: [%{role: "user", text: "q"}, reply_under("prompt v1", [@thinking, @redacted, @use])]}
       assert assistant_blocks(view) == [@thinking, @redacted, @use]
+    end
+
+    test "are left out once the tools have changed, and the rest of the reply is kept" do
+      other_tools = [%{"name" => "eval", "description" => "an earlier definition", "input_schema" => %{"type" => "object"}}]
+      view = %{system: "prompt v1", messages: [%{role: "user", text: "q"}, reply_under("prompt v1", [@thinking, @use], other_tools)]}
+      assert assistant_blocks(view) == [@use]
+    end
+
+    test "are left out when the reply recorded no tools, as replies from before tools were recorded did not" do
+      reply = reply_under("prompt v1", [@thinking, @use]) |> update_in([:extra], &Map.delete(&1, "tools_sha"))
+      assert assistant_blocks(%{system: "prompt v1", messages: [%{role: "user", text: "q"}, reply]}) == [@use]
     end
 
     test "are left out once the system prompt has changed, and the rest of the reply is kept" do
@@ -259,12 +273,13 @@ defmodule Cultivar.Model.AnthropicTest do
       "http://127.0.0.1:#{port}"
     end
 
-    test "a reply records the system prompt it was made under" do
+    test "a reply records the system prompt and tools it was made under" do
       base = serve(200, %{"content" => [%{"type" => "text", "text" => "hello"}]})
 
       with_api(base, "k", fn ->
-        assert {:ok, %{extra: %{"system_sha" => sha}}} = Anthropic.complete(%{system: "the prompt", messages: [%{role: "user", text: "hi"}]})
+        assert {:ok, %{extra: %{"system_sha" => sha, "tools_sha" => tools_sha}}} = Anthropic.complete(%{system: "the prompt", messages: [%{role: "user", text: "hi"}]})
         assert sha == Anthropic.system_sha("the prompt")
+        assert tools_sha == Anthropic.tools_sha()
       end)
     end
 
@@ -272,7 +287,7 @@ defmodule Cultivar.Model.AnthropicTest do
       refusal = %{"type" => "error", "error" => %{"message" => "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation."}}
       base = serve_in_turn([{400, refusal}, {200, %{"content" => [%{"type" => "text", "text" => "recovered"}]}}])
       blocks = [%{"type" => "thinking", "thinking" => "..", "signature" => "sig"}, %{"type" => "text", "text" => "earlier"}]
-      view = %{system: "p", messages: [%{role: "user", text: "q"}, %{role: "assistant", text: "", evals: [], extra: %{"content" => blocks, "system_sha" => Anthropic.system_sha("p")}}, %{role: "user", text: "next"}]}
+      view = %{system: "p", messages: [%{role: "user", text: "q"}, %{role: "assistant", text: "", evals: [], extra: %{"content" => blocks, "system_sha" => Anthropic.system_sha("p"), "tools_sha" => Anthropic.tools_sha()}}, %{role: "user", text: "next"}]}
 
       with_api(base, "k", fn -> assert {:ok, %{text: "recovered"}} = Anthropic.complete(view) end)
 
