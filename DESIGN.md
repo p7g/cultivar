@@ -530,6 +530,10 @@ like any crashed process.
 
 ## Security
 
+What follows describes the system as built. A plan to replace the taint gate
+with a judge in the gateway and approvals the kernel shows is in
+[docs/judged-authority.md](docs/judged-authority.md).
+
 Prompt injection cannot be prevented, only contained. No prompt or filter
 reliably stops a model from following instructions planted in what it reads. So:
 assume any loop that has read untrusted content is compromised, and limit what it
