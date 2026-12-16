@@ -162,8 +162,11 @@ them, by hand.
   it starts, every `CULTIVAR_SNAPSHOT_EVERY_S` seconds (900 by default) and
   before it resets the source after a failure.
   - Code goes to a bare git mirror, `mirror.git`. The checkout's git, run in
-    the sandbox, writes a bundle of every ref and `HEAD`, and the mirror
-    fetches the bundle under `refs/node/` and `refs/node-HEAD`. The mirror
+    the sandbox, lists every ref and `HEAD`, and writes a bundle of the commits
+    the mirror lacks. The mirror stores the bundle's objects, then sets
+    `refs/node/` and `refs/node-HEAD` from the list in one transaction. (The
+    list is kept apart because a bundle leaves out every ref whose commit the
+    mirror already has, such as a branch reset to an older one.) The mirror
     never expires a reflog or prunes an object, so a commit the node resets
     away, or a tag it moves, is still in the mirror's reflog.
   - Everything else goes to `snapshots/<UTC time>/`: the working tree

@@ -5,8 +5,8 @@
 # change made inside it can be undone (floor item 3 in docs/judged-authority.md).
 # Nothing here depends on history the node could rewrite.
 #
-#   - Code: a bare git mirror at $CULTIVAR_STATE/mirror.git. Each run fetches
-#     every ref of the checkout and its HEAD under refs/node/. The mirror never
+#   - Code: a bare git mirror at $CULTIVAR_STATE/mirror.git. Each run records
+#     every ref of the checkout under refs/node/, and its HEAD as refs/node-HEAD. The mirror never
 #     expires its reflogs or prunes objects, so a commit the node later resets
 #     away or deletes is still there.
 #   - Everything else: a copy-on-write copy of the checkout's working tree and
@@ -101,14 +101,15 @@ tidy() {
   find "$2" \( -type s -o -type p \) -delete 2>/dev/null
 }
 
-# Fetches the checkout's refs into the mirror. Git on the checkout reads the node's repository and its config, so it
+# Copies the checkout's refs into the mirror. Git on the checkout reads the node's repository and its config, so it
 # runs inside the sandbox, as every git command on the checkout does (see kernel/watchdog.ex), and skips the system-wide
-# config, which the sandbox does not show. It writes a bundle of every ref and HEAD, leaving out what the mirror already
-# has. The mirror's git reads only that file.
+# config, which the sandbox does not show. It lists every ref and HEAD, and writes a bundle of the commits the mirror
+# lacks. The mirror's git reads only those two files. A ref the checkout deleted stays in the mirror.
 mirror() {
   # Name the mirror with --git-dir: with safe.bareRepository=explicit, which some environments set, git refuses to
   # find a bare repository any other way.
   m() { git --git-dir="$MIRROR" "$@"; }
+  in_checkout() { (cd "$ROOT" && "$IN" env GIT_CONFIG_NOSYSTEM=1 "$@"); }
   [ -d "$MIRROR" ] || git init -q --bare "$MIRROR" || return 1
   # Set these on every run, so a mirror whose first run failed partway still never forgets.
   m config core.logAllRefUpdates always &&
@@ -116,19 +117,48 @@ mirror() {
     m config gc.reflogExpireUnreachable never &&
     m config gc.pruneExpire never &&
     m config gc.auto 0 || return 1
+
+  # The refs are listed apart from the bundle: a bundle leaves out every ref whose commit the mirror already has, such
+  # as a branch reset to an older commit, or a HEAD that did not move.
+  refs="$STATE/.mirror.refs"
   bundle="$STATE/.mirror.bundle"
-  have="$(m for-each-ref --format='^%(objectname)' | sort -u)"
-  # With nothing new, an incremental bundle is refused as empty, though refs may still have moved: then send them all.
-  # shellcheck disable=SC2086
-  if ! (cd "$ROOT" && "$IN" env GIT_CONFIG_NOSYSTEM=1 git bundle create - --all HEAD $have) >"$bundle" 2>/dev/null &&
-    ! (cd "$ROOT" && "$IN" env GIT_CONFIG_NOSYSTEM=1 git bundle create - --all HEAD) >"$bundle" 2>/dev/null; then
-    say "the checkout's git could not write a bundle for the mirror"
-    rm -f "$bundle"
+  # shellcheck disable=SC2016
+  if ! in_checkout sh -c 'git for-each-ref --format="%(objectname) %(refname)" && { head="$(git rev-parse -q --verify HEAD)" && echo "$head HEAD" || true; }' >"$refs" 2>/dev/null; then
+    say "the checkout's git could not list its refs for the mirror"
+    rm -f "$refs"
     return 1
   fi
-  m fetch -q --no-auto-gc "$bundle" '+refs/*:refs/node/*' '+HEAD:refs/node-HEAD' ||
-    say "the mirror could not fetch the checkout's refs"
-  rm -f "$bundle"
+
+  # Send the commits only when the mirror lacks one. An incremental bundle can still be refused (git finds nothing new
+  # to send in some histories): then send them all.
+  if cut -d' ' -f1 "$refs" | m cat-file --batch-check 2>/dev/null | grep -q ' missing$'; then
+    have="$(m for-each-ref --format='^%(objectname)' | sort -u)"
+    # shellcheck disable=SC2086
+    if ! in_checkout git bundle create - --all HEAD $have >"$bundle" 2>/dev/null &&
+      ! in_checkout git bundle create - --all HEAD >"$bundle" 2>/dev/null; then
+      say "the checkout's git could not write a bundle for the mirror"
+      rm -f "$bundle" "$refs"
+      return 1
+    fi
+    # Unbundling stores the objects and changes no ref.
+    if ! m bundle unbundle "$bundle" >/dev/null; then
+      say "the mirror could not read the checkout's bundle"
+      rm -f "$bundle" "$refs"
+      return 1
+    fi
+    rm -f "$bundle"
+  fi
+
+  # Every ref in one transaction. A ref already where it was gets no reflog entry.
+  # shellcheck disable=SC2034
+  while read -r id name; do
+    case "$name" in
+      HEAD) echo "update refs/node-HEAD $id" ;;
+      refs/*) echo "update refs/node/${name#refs/} $id" ;;
+    esac
+  done <"$refs" | m update-ref -m "snapshot" --stdin ||
+    say "the mirror could not record the checkout's refs"
+  rm -f "$refs"
 }
 
 take() {

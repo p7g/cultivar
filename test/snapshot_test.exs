@@ -92,6 +92,31 @@ defmodule Cultivar.SnapshotTest do
     assert git!(mirror, ["reflog", "show", "--format=%H", "refs/node-HEAD"]) =~ lost
   end
 
+  test "the mirror records every ref's position, also one moved back to a commit it already has", ctx do
+    branch = git!(ctx.root, ["symbolic-ref", "--short", "HEAD"])
+    first = git!(ctx.root, ["rev-parse", "HEAD"])
+    git!(ctx.root, ["commit", "-q", "--allow-empty", "-m", "second"])
+    second = git!(ctx.root, ["rev-parse", "HEAD"])
+    take!(ctx, "at second")
+
+    # The branch and HEAD go back to a commit the mirror has, and another branch gets one it lacks.
+    git!(ctx.root, ["reset", "-q", "--hard", first])
+    third = git!(ctx.root, ["commit-tree", "HEAD^{tree}", "-p", second, "-m", "third"])
+    git!(ctx.root, ["branch", "side", third])
+    {out, 0} = snapshot(ctx, ["take", "after the reset"])
+    refute out =~ "could not"
+
+    mirror = Path.join(ctx.state, "mirror.git")
+    assert git!(mirror, ["rev-parse", "refs/node/heads/#{branch}"]) == first
+    assert git!(mirror, ["rev-parse", "refs/node-HEAD"]) == first
+    assert git!(mirror, ["rev-parse", "refs/node/heads/side"]) == third
+    assert git!(mirror, ["reflog", "show", "--format=%H", "refs/node/heads/#{branch}"]) == "#{first}\n#{second}"
+
+    # A snapshot with nothing moved adds nothing to the reflog.
+    take!(ctx, "nothing moved")
+    assert git!(mirror, ["reflog", "show", "--format=%H", "refs/node/heads/#{branch}"]) == "#{first}\n#{second}"
+  end
+
   test "keeps the last day, then the first of each day, until KEEP_DAYS", ctx do
     now = System.os_time(:second)
     day = 86_400
