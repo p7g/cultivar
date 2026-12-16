@@ -144,6 +144,33 @@ them, by hand.
   while unverified code is checked out, it resets the source to the `last-good`
   tag and restarts. It guards against bugs, not against a hostile node: it
   trusts the `last-good` tag, which the node can move.
+- `kernel/snapshot.sh` keeps what lets any change inside the sandbox be undone,
+  in `$CULTIVAR_STATE`, where the node cannot reach. The watchdog runs it when
+  it starts, every `CULTIVAR_SNAPSHOT_EVERY_S` seconds (900 by default) and
+  before it resets the source after a failure.
+  - Code goes to a bare git mirror, `mirror.git`. The checkout's git, run in
+    the sandbox, writes a bundle of every ref and `HEAD`, and the mirror
+    fetches the bundle under `refs/node/` and `refs/node-HEAD`. The mirror
+    never expires a reflog or prunes an object, so a commit the node resets
+    away, or a tag it moves, is still in the mirror's reflog.
+  - Everything else goes to `snapshots/<UTC time>/`: the working tree
+    (uncommitted changes included) and the data directory. They are copied
+    copy-on-write (clonefile on APFS, reflinks on Btrfs and XFS), so a snapshot
+    costs only what has changed since the last one; elsewhere they are plain
+    copies, and the watchdog log says so. Left out: `.git`, build output and
+    dependencies, the frozen kernel files, the node's scratch directory
+    (`data/tmp`, a tmpfs on Linux) and sockets. A file with more than one hard
+    link is left out too, because it may be a link the node made to a file it
+    cannot read, and restoring it would hand the node a copy.
+  - Every snapshot from the last day is kept, then the first of each day for
+    `CULTIVAR_SNAPSHOT_KEEP_DAYS` (30). Measured on this project's own node,
+    with 2.4 GB in its data directory (2.3 GB of it `data/tmp`), a snapshot
+    took under two seconds and the first one used 8 MB, the mirror included.
+  - `kernel/snapshot.sh list` shows them. `kernel/snapshot.sh restore ID
+    [PATH]` puts the data directory, or one path such as `data/logs/X.jsonl`,
+    back from a snapshot. It refuses while the node runs, and takes a snapshot
+    first, so a restore can be undone too. Code is restored from the mirror
+    with git.
 - `kernel/smoke_test.exs` is the frozen test every change must pass in a fresh
   VM before it is promoted. It exists so the agent cannot make a change pass by
   weakening the tests.

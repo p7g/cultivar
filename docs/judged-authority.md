@@ -288,8 +288,13 @@ Each step leaves the system working and no less safe than before.
    declined to answer at all, by its safety classifier; the provider's fallback
    model answered and refused. When the judge enforces (step 7), a call no
    model will answer has to count as "ask".
-2. **Snapshots from outside.** The kernel takes the snapshots floor item 3
-   needs. They have to exist before the taint gate goes.
+2. **Snapshots from outside.** Built. The kernel takes the snapshots floor
+   item 3 needs. They have to exist before the taint gate goes. The watchdog
+   runs `kernel/snapshot.sh` when it starts, every 15 minutes, and before it
+   resets the source after a failure. Code goes to a git mirror the node
+   cannot reach, whose reflog keeps every position of every ref; everything
+   else the node can change is copied copy-on-write. The `kernel/snapshot.sh`
+   entry in DESIGN.md has the details.
 3. **The kernel as one Elixir application,** started by the service manager.
 4. **The kernel serves the console:** it relays lines, records the owner's,
    and shows approvals in the terminal.

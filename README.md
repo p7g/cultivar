@@ -195,7 +195,7 @@ For the kernel (never passed to the node):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `CULTIVAR_STATE` | `~/.cultivar` | the gateway's directory; must be outside the checkout |
+| `CULTIVAR_STATE` | `~/.cultivar` | the kernel's directory (the gateway's state, snapshots, the git mirror); must be outside the checkout |
 | `ANTHROPIC_API_KEY` | unset | the Anthropic key, if not in `$CULTIVAR_STATE/anthropic_key` |
 | `CULTIVAR_GATEWAY_OPENAI_KEY` | unset | the key for an OpenAI-style provider, if not in `$CULTIVAR_STATE/openai_key` |
 | `CULTIVAR_GATEWAY_OPENAI_UPSTREAM` | `https://api.openai.com/v1` | base URL for Chat Completions calls; for DeepSeek, `https://api.deepseek.com` |
@@ -205,6 +205,8 @@ For the kernel (never passed to the node):
 | `CULTIVAR_GATEWAY_TOOLS` | none | kinds of provider-run tool the node may ask for, such as `web_search,web_fetch`. By default the gateway refuses every tool the provider would run itself, because it is a way out of the sandbox |
 | `CULTIVAR_GATEWAY_BETAS` | none | `anthropic-beta` values the node may send |
 | `CULTIVAR_GATEWAY_FIELDS` | none | extra top-level request fields the node may send, beyond the ones the gateway knows |
+| `CULTIVAR_SNAPSHOT_EVERY_S` | `900` | how often the watchdog snapshots everything the node can change (see `kernel/snapshot.sh` in DESIGN.md) |
+| `CULTIVAR_SNAPSHOT_KEEP_DAYS` | `30` | how long a daily snapshot is kept; every snapshot from the last day is kept |
 | `CULTIVAR_GATEWAY_JUDGE` | `off` | `watch`: judge every tool call a model asks for against the owner's messages, and append the verdict to `$CULTIVAR_STATE/judge.jsonl` without enforcing it (see docs/judged-authority.md). Each judgement is one more model call, counted in the budget |
 | `CULTIVAR_GATEWAY_JUDGE_MODEL` | the judged call's model | the model that judges |
 | `CULTIVAR_CLUSTER_NAME` | unset | this node's name in a cluster, such as `mac`. Setting it turns the cluster on |

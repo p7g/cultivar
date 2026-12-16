@@ -38,6 +38,7 @@ defmodule Cultivar.AcceptanceTest do
     on_exit(fn ->
       stop_watchdog(root)
       File.rm_rf!(root)
+      File.rm_rf!(root <> "-state")
     end)
 
     {:ok, root: root, port: port}
@@ -428,6 +429,8 @@ defmodule Cultivar.AcceptanceTest do
       {"CULTIVAR_WATCHDOG_STALE_S", "6"},
       {"CULTIVAR_WATCHDOG_GRACE_S", "40"},
       {"CULTIVAR_WATCHDOG_POLL_S", "1"},
+      # Where the watchdog keeps its snapshots: the scratch directory, never the owner's ~/.cultivar.
+      {"CULTIVAR_STATE", root <> "-state"},
       {"MIX_ENV", "dev"}
     ]
 

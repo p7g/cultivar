@@ -351,6 +351,15 @@ defmodule Cultivar.SandboxTest do
       assert inside(console, "Cultivar.Hello.hi()") == ":hi_from_inside"
     end)
 
+    step("is snapshotted from outside: at start, and before it was recovered", fn ->
+      snapshots = Path.join(state, "snapshots")
+      reasons = for id <- File.ls!(snapshots), String.starts_with?(id, "2"), do: File.read!(Path.join([snapshots, id, "reason"]))
+      assert "the watchdog started\n" in reasons
+      assert Enum.any?(reasons, &String.starts_with?(&1, "before recovering"))
+      # The mirror's git read a bundle the sandboxed git wrote, and has the promotion made above.
+      assert git!(Path.join(state, "mirror.git"), ["rev-parse", "refs/node-HEAD"]) == git!(root, ["rev-parse", "HEAD"])
+    end)
+
     step("stops cleanly, leaving nothing running", fn ->
       stop(base)
 
