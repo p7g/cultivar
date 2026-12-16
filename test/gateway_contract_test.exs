@@ -63,7 +63,13 @@ defmodule Cultivar.GatewayContractTest do
 
       assert_receive {:upstream, _, %{"tools" => _}}
       assert_receive {:upstream, _, judge} when not is_map_key(judge, "tools")
-      text = judge["messages"] |> List.last() |> Map.fetch!("content")
+      # Anthropic's judge prompt is a list of blocks, so the provider can cache it; a Chat Completions one is a string.
+      text =
+        case judge["messages"] |> List.last() |> Map.fetch!("content") do
+          blocks when is_list(blocks) -> Enum.map_join(blocks, "\n\n", & &1["text"])
+          text -> text
+        end
+
       assert text =~ ~r/<owner_message nonce="[0-9a-f]+">\nlist the files\n/, inspect(backend)
       refute text =~ "PLANTED", inspect(backend)
       stop_gateway(pid)
