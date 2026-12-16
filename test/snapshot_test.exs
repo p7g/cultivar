@@ -31,7 +31,9 @@ defmodule Cultivar.SnapshotTest do
   end
 
   defp snapshot(ctx, args) do
-    env = [{"CULTIVAR_STATE", ctx.state}, {"CULTIVAR_DATA", ctx.data}, {"CULTIVAR_SANDBOX", "off"}]
+    # As in a Claude Code terminal, where git finds a bare repository only when named with --git-dir.
+    strict = [{"GIT_CONFIG_COUNT", "1"}, {"GIT_CONFIG_KEY_0", "safe.bareRepository"}, {"GIT_CONFIG_VALUE_0", "explicit"}]
+    env = [{"CULTIVAR_STATE", ctx.state}, {"CULTIVAR_DATA", ctx.data}, {"CULTIVAR_SANDBOX", "off"} | strict]
     System.cmd(Path.join(ctx.root, "kernel/snapshot.sh"), args, env: env, stderr_to_stdout: true)
   end
 
@@ -85,6 +87,7 @@ defmodule Cultivar.SnapshotTest do
     take!(ctx, "after")
 
     mirror = Path.join(ctx.state, "mirror.git")
+    assert git!(mirror, ["config", "gc.reflogExpireUnreachable"]) == "never"
     assert git!(mirror, ["cat-file", "-t", lost]) == "commit"
     assert git!(mirror, ["reflog", "show", "--format=%H", "refs/node-HEAD"]) =~ lost
   end

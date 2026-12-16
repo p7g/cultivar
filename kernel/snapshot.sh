@@ -100,16 +100,18 @@ tidy() {
 # config, which the sandbox does not show. It writes a bundle of every ref and HEAD, leaving out what the mirror already
 # has. The mirror's git reads only that file.
 mirror() {
-  if [ ! -d "$MIRROR" ]; then
-    git init -q --bare "$MIRROR" || return 1
-    git -C "$MIRROR" config core.logAllRefUpdates always
-    git -C "$MIRROR" config gc.reflogExpire never
-    git -C "$MIRROR" config gc.reflogExpireUnreachable never
-    git -C "$MIRROR" config gc.pruneExpire never
-    git -C "$MIRROR" config gc.auto 0
-  fi
+  # Name the mirror with --git-dir: with safe.bareRepository=explicit, which some environments set, git refuses to
+  # find a bare repository any other way.
+  m() { git --git-dir="$MIRROR" "$@"; }
+  [ -d "$MIRROR" ] || git init -q --bare "$MIRROR" || return 1
+  # Set these on every run, so a mirror whose first run failed partway still never forgets.
+  m config core.logAllRefUpdates always &&
+    m config gc.reflogExpire never &&
+    m config gc.reflogExpireUnreachable never &&
+    m config gc.pruneExpire never &&
+    m config gc.auto 0 || return 1
   bundle="$STATE/.mirror.bundle"
-  have="$(git -C "$MIRROR" for-each-ref --format='^%(objectname)' | sort -u)"
+  have="$(m for-each-ref --format='^%(objectname)' | sort -u)"
   # With nothing new, an incremental bundle is refused as empty, though refs may still have moved: then send them all.
   # shellcheck disable=SC2086
   if ! (cd "$ROOT" && "$IN" env GIT_CONFIG_NOSYSTEM=1 git bundle create - --all HEAD $have) >"$bundle" 2>/dev/null &&
@@ -118,7 +120,7 @@ mirror() {
     rm -f "$bundle"
     return 1
   fi
-  git -C "$MIRROR" fetch -q --no-auto-gc "$bundle" '+refs/*:refs/node/*' '+HEAD:refs/node-HEAD' ||
+  m fetch -q --no-auto-gc "$bundle" '+refs/*:refs/node/*' '+HEAD:refs/node-HEAD' ||
     say "the mirror could not fetch the checkout's refs"
   rm -f "$bundle"
 }
