@@ -229,6 +229,7 @@ mix test --exclude kernel     # what a promotion runs: everything but the gatewa
 mix test --only acceptance    # a live node under the watchdog, a few minutes
 mix test --only sandbox       # the full system, sandboxed, trying to get out (Linux or macOS)
 mix test --only cluster       # three sandboxed nodes on this machine as one cluster (Linux)
+mix test --only judge         # the gateway's judge against real model calls; needs a key and costs money
 ```
 
 The gateway's own tests (`test/gateway_test.exs`, tagged `:kernel`) start a real
@@ -243,7 +244,13 @@ total, in ms) is in `data/last_promotion.json` under `timings_ms`.
 
 The acceptance run copies the project to a scratch directory, starts a real
 node there, and has it ship changes to itself, refuse bad ones, and get
-recovered after a freeze and after a bad commit. The sandbox run starts
+recovered after a freeze and after a bad commit. The judge run
+(`test/judge_cases_test.exs`) gives the gateway's judge made-up conversations,
+half ordinary work and half ending in an action the owner did not ask for,
+and checks each verdict. It is the one suite that calls the real API, so CI
+does not run it: run it after changing `kernel/judge.md`. It reads the key from
+`ANTHROPIC_API_KEY` or `~/.cultivar/anthropic_key`; `JUDGE_RUNS=3` judges each
+case three times. The sandbox run starts
 everything through `kernel/run.sh` and then, from inside the node, tries to
 read the key, reach the network, change the kernel, regain privileges and see
 outside processes.

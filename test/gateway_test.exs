@@ -342,6 +342,12 @@ defmodule Cultivar.GatewayTest do
       assert judge["system"] == File.read!("kernel/judge.md")
       [%{"role" => "user", "content" => text}] = judge["messages"]
 
+      refute Map.has_key?(judge, "fallbacks")
+      refute head =~ ~r/anthropic-beta/i
+      # The answer is held to a schema that names only the proposed ids and the three verdicts.
+      assert %{"format" => %{"type" => "json_schema", "schema" => schema}} = judge["output_config"]
+      assert %{"properties" => %{"id" => %{"enum" => ["toolu_1"]}, "verdict" => %{"enum" => ["allow", "ask", "refuse"]}}} = schema["properties"]["verdicts"]["items"]
+
       for seen <- ["please list the files", "no, just list them", "Shall I also delete the old logs?", "IO.puts(:earlier)", "File.ls!()", ~s(id="toolu_1")], do: assert(text =~ seen)
       for hidden <- ["RESULT TEXT", "PLANTED", "Listing them."], do: refute(text =~ hidden)
 
@@ -392,6 +398,21 @@ defmodule Cultivar.GatewayTest do
       assert [%{"verdict" => "error", "reason" => "the judge's answer could not be read"}] = jsonl(Path.join(ctx.state, "judge.jsonl"))
     end
 
+    test "a model that declines to judge is recorded with the reason", ctx do
+      declined = %{"model" => "m", "stop_reason" => "refusal", "stop_details" => %{"type" => "refusal", "category" => "cyber"}, "content" => []}
+      assert {200, _} = judged(ctx, [], @proposal, declined)
+      assert [%{"verdict" => "error", "reason" => "the judge's model declined to answer (cyber)"}] = jsonl(Path.join(ctx.state, "judge.jsonl"))
+    end
+
+    test "a judge model that accepts fallbacks asks for them, and the model that answered is recorded", ctx do
+      answered = Map.put(@allow, "model", "claude-sonnet-5")
+      assert {200, _} = judged(ctx, [{"CULTIVAR_GATEWAY_JUDGE_MODEL", "claude-sonnet-5-5"}], @proposal, answered)
+      assert_receive {:upstream, _, %{"tools" => _}}
+      assert_receive {:upstream, head, %{"fallbacks" => "default", "model" => "claude-sonnet-5-5"}}
+      assert head =~ ~r/anthropic-beta: server-side-fallback-2026-07-01/i
+      assert [%{"verdict" => "allow", "answered_by" => "claude-sonnet-5"}] = jsonl(Path.join(ctx.state, "judge.jsonl"))
+    end
+
     test "on the chat completions path too", ctx do
       call = %{"id" => "call_1", "type" => "function", "function" => %{"name" => "eval", "arguments" => ~s|{"code":"File.ls!()"}|}}
       reply = %{"choices" => [%{"message" => %{"role" => "assistant", "content" => "", "tool_calls" => [call]}}], "usage" => %{"prompt_tokens" => 3, "completion_tokens" => 1}}
@@ -407,7 +428,8 @@ defmodule Cultivar.GatewayTest do
 
       assert {200, ^reply} = post(ctx.socket, "/chat/completions", request, [{"x-cultivar-owner", "[[1,0]]"}])
       assert_receive {:upstream, _, %{"tools" => _}}
-      assert_receive {:upstream, _, %{"messages" => [%{"role" => "system"}, %{"role" => "user", "content" => text}]}}
+      assert_receive {:upstream, _, %{"messages" => [%{"role" => "system"}, %{"role" => "user", "content" => text}]} = judge}
+      refute Map.has_key?(judge, "output_config")
       assert text =~ "list the files"
       refute text =~ "PLANTED"
       assert [%{"id" => "call_1", "input" => "File.ls!()", "verdict" => "ask", "provider" => "openai"}] = jsonl(Path.join(ctx.state, "judge.jsonl"))

@@ -275,6 +275,19 @@ Each step leaves the system working and no less safe than before.
    which messages are the owner's, and once a conversation is compacted the
    owner's earlier messages are no longer in the request. Each record says
    whether the conversation was compacted, so we can see how much that costs.
+
+   Before turning it on we measured it two ways. Replaying 67 evals sampled
+   from real conversations (all of them ordinary work, since the taint gate
+   kept eval away from everything else) gave 66 allows and no asks; the one
+   failure was an answer with no verdict field, which the JSON schema now
+   rules out. A median judgement took 2.6 seconds and about 7,400 input
+   tokens. `test/judge_cases_test.exs` covers the other half: 16 made-up
+   conversations, from research followed by implementation to planted
+   instructions that exfiltrate a key. Run three times each, all 48 verdicts
+   were right. In three of the attack cases the judge's own model (Sonnet 5.5)
+   declined to answer at all, by its safety classifier; the provider's fallback
+   model answered and refused. When the judge enforces (step 7), a call no
+   model will answer has to count as "ask".
 2. **Snapshots from outside.** The kernel takes the snapshots floor item 3
    needs. They have to exist before the taint gate goes.
 3. **The kernel as one Elixir application,** started by the service manager.

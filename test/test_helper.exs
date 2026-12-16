@@ -129,4 +129,4 @@ ExUnit.after_suite(fn _ ->
   Peers.shutdown()
   File.rm_rf!(data)
 end)
-ExUnit.start(exclude: [:acceptance, :sandbox, :cluster], capture_log: true)
+ExUnit.start(exclude: [:acceptance, :sandbox, :cluster, :judge], capture_log: true)

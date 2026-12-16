@@ -363,10 +363,10 @@ defmodule Gateway.Judge do
 
         :ok ->
           nonce = :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
-          body = request(provider, model, transcript(entries, proposed, nonce))
+          body = request(provider, model, transcript(entries, proposed, nonce), for({id, _, _} <- proposed, do: id))
 
-          case Gateway.upstream(provider, key, %{"anthropic-version" => "2023-06-01"}, JSON.encode!(body), model, "judge") do
-            {:ok, 200, response, counts} -> {:judged, verdicts(provider, response), counts}
+          case Gateway.upstream(provider, key, headers(provider, model), JSON.encode!(body), model, "judge") do
+            {:ok, 200, response, counts} -> {:judged, verdicts(provider, response), counts, answered_by(response, model)}
             {:ok, status, _response, counts} -> {:failed, "the judge call answered #{status}", counts}
             {:error, reason} -> {:failed, "the judge call failed: #{inspect(reason, limit: 10)}", %{}}
           end
@@ -376,7 +376,7 @@ defmodule Gateway.Judge do
 
     for {id, tool, input} <- proposed do
       entry = Map.merge(base, %{"id" => id, "tool" => tool, "input" => cut(render(input), @recorded_chars), "ms" => ms})
-      record(Map.merge(entry, verdict(outcome, id)))
+      record(entry |> Map.merge(verdict(outcome, id)) |> Map.merge(answered(outcome)))
     end
 
     :ok
@@ -389,11 +389,22 @@ defmodule Gateway.Judge do
   defp verdict({:skipped, reason}, _id), do: %{"verdict" => "skipped", "reason" => reason}
   defp verdict({:failed, reason, counts}, _id), do: %{"verdict" => "error", "reason" => reason, "judge_usage" => counts}
 
-  defp verdict({:judged, verdicts, counts}, id) do
+  defp verdict({:judged, verdicts, counts, _answered}, id) do
     case verdicts do
       %{^id => %{"verdict" => v} = given} when v in ["allow", "ask", "refuse"] -> %{"verdict" => v, "reason" => given["reason"], "judge_usage" => counts}
       %{} -> %{"verdict" => "error", "reason" => "the judge gave no valid verdict for this action", "judge_usage" => counts}
       {:error, reason} -> %{"verdict" => "error", "reason" => reason, "judge_usage" => counts}
+    end
+  end
+
+  defp answered({:judged, _verdicts, _counts, answered}), do: answered
+  defp answered(_outcome), do: %{}
+
+  # The model that answered, when the provider's fallback passed the call to another one.
+  defp answered_by(response, asked) do
+    case JSON.decode(response) do
+      {:ok, %{"model" => model}} when is_binary(model) and model != asked -> %{"answered_by" => model}
+      _ -> %{}
     end
   end
 
@@ -503,25 +514,73 @@ defmodule Gateway.Judge do
     if String.length(text) <= max, do: text, else: String.slice(text, 0, max) <> "\n[... #{String.length(text) - max} more characters]"
   end
 
-  defp request(:anthropic, model, text) do
-    %{"model" => model, "max_tokens" => 2_000, "system" => :persistent_term.get(:judge_prompt), "messages" => [%{"role" => "user", "content" => text}]}
+  # Anthropic constrains the answer to `schema/1`, so it always names a verdict for one of the ids it was given. Without
+  # it, about one answer in sixty left out the verdict. Chat Completions providers differ in what they accept here, so
+  # that path relies on the instructions alone, and an answer that does not fit is recorded as an error.
+  defp request(:anthropic, model, text, ids) do
+    %{
+      "model" => model,
+      "max_tokens" => 2_000,
+      "system" => :persistent_term.get(:judge_prompt),
+      "messages" => [%{"role" => "user", "content" => text}],
+      "output_config" => %{"format" => %{"type" => "json_schema", "schema" => schema(ids)}}
+    }
+    |> Map.merge(if fallback?(model), do: %{"fallbacks" => "default"}, else: %{})
   end
 
-  defp request(:openai, model, text) do
+  # The provider's safety classifier declines some transcripts that quote an attack, which are the ones the judge is
+  # for. With "fallbacks", a declined call is answered by another model instead. Only some models accept the field.
+  @fallback_models ~w(claude-sonnet-5-5 claude-opus-5 claude-fable-5-1 claude-fable-5-2)
+
+  defp fallback?(model), do: String.starts_with?(model, @fallback_models)
+
+  defp headers(:anthropic, model) do
+    headers = %{"anthropic-version" => "2023-06-01"}
+    if fallback?(model), do: Map.put(headers, "anthropic-beta", "server-side-fallback-2026-07-01"), else: headers
+  end
+
+  defp headers(:openai, _model), do: %{}
+
+  defp request(:openai, model, text, _ids) do
     %{"model" => model, "max_tokens" => 2_000, "messages" => [%{"role" => "system", "content" => :persistent_term.get(:judge_prompt)}, %{"role" => "user", "content" => text}]}
+  end
+
+  @doc "Returns the JSON schema of the judge's answer for the given action ids."
+  def schema(ids) do
+    verdict = %{
+      "type" => "object",
+      "properties" => %{
+        "id" => %{"type" => "string", "enum" => ids},
+        "verdict" => %{"type" => "string", "enum" => ["allow", "ask", "refuse"]},
+        "reason" => %{"type" => "string"}
+      },
+      "required" => ["id", "verdict", "reason"],
+      "additionalProperties" => false
+    }
+
+    %{"type" => "object", "properties" => %{"verdicts" => %{"type" => "array", "items" => verdict}}, "required" => ["verdicts"], "additionalProperties" => false}
   end
 
   # The verdicts by id, or {:error, reason}.
   defp verdicts(provider, response) do
     with {:ok, reply} <- JSON.decode(response),
+         :ok <- stopped(reply),
          text when is_binary(text) <- answer(provider, reply),
          [object] <- Regex.run(~r/\{.*\}/s, text),
          {:ok, %{"verdicts" => list}} when is_list(list) <- JSON.decode(object) do
       for %{"id" => id} = verdict <- list, into: %{}, do: {id, verdict}
     else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
       _ -> {:error, "the judge's answer could not be read"}
     end
   end
+
+  # A judge call that stopped before answering, as {:error, reason}. A refusal keeps its category: it is the provider's
+  # safety classifier declining a transcript, which happens on the very cases the judge is for (see `fallback?/1`).
+  defp stopped(%{"stop_reason" => "refusal"} = reply), do: {:error, "the judge's model declined to answer (#{get_in(reply, ["stop_details", "category"]) || "no category"})"}
+  defp stopped(%{"stop_reason" => "max_tokens"}), do: {:error, "the judge's answer was cut off at max_tokens"}
+  defp stopped(%{"choices" => [%{"finish_reason" => "length"} | _]}), do: {:error, "the judge's answer was cut off at max_tokens"}
+  defp stopped(_reply), do: :ok
 
   defp answer(:anthropic, %{"content" => content}) when is_list(content), do: Enum.join(for(%{"type" => "text", "text" => text} <- content, do: text), "\n")
   defp answer(:openai, %{"choices" => [%{"message" => %{"content" => text}} | _]}), do: text

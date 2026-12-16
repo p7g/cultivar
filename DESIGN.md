@@ -126,7 +126,12 @@ them, by hand.
   call with the instructions in `kernel/judge.md`. It is shown the owner's
   messages, the model text each one replies to and the tool calls, and nothing
   else. The node says which parts of a request are the owner's in the
-  `x-cultivar-owner` header, which the gateway does not pass on.
+  `x-cultivar-owner` header, which the gateway does not pass on. On
+  Anthropic the answer is held to a JSON schema that lists only the proposed
+  ids and the three verdicts. The provider's safety classifier declines some
+  transcripts that quote an attack, so the judge's call asks for its fallback
+  model where the judge's model accepts one, and the record names the model
+  that answered.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container, or on macOS
   under a Seatbelt profile (`kernel/sandbox_macos.sh`). The node, and everything
   it starts, runs through it.
