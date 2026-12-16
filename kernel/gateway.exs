@@ -528,6 +528,10 @@ defmodule Gateway.Judge do
     |> Map.merge(if fallback?(model), do: %{"fallbacks" => "default"}, else: %{})
   end
 
+  defp request(:openai, model, text, _ids) do
+    %{"model" => model, "max_tokens" => 2_000, "messages" => [%{"role" => "system", "content" => :persistent_term.get(:judge_prompt)}, %{"role" => "user", "content" => text}]}
+  end
+
   # The provider's safety classifier declines some transcripts that quote an attack, which are the ones the judge is
   # for. With "fallbacks", a declined call is answered by another model instead. Only some models accept the field.
   @fallback_models ~w(claude-sonnet-5-5 claude-opus-5 claude-fable-5-1 claude-fable-5-2)
@@ -540,10 +544,6 @@ defmodule Gateway.Judge do
   end
 
   defp headers(:openai, _model), do: %{}
-
-  defp request(:openai, model, text, _ids) do
-    %{"model" => model, "max_tokens" => 2_000, "messages" => [%{"role" => "system", "content" => :persistent_term.get(:judge_prompt)}, %{"role" => "user", "content" => text}]}
-  end
 
   @doc "Returns the JSON schema of the judge's answer for the given action ids."
   def schema(ids) do
