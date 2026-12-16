@@ -36,7 +36,10 @@ defmodule CultivarKernel do
       "CULTIVAR_CONSOLE_PORT" => System.get_env("CULTIVAR_CONSOLE_PORT") || "0"
     })
 
-    {:ok, supervisor} = Supervisor.start_link(gateway(state) ++ [CultivarKernel.Program], strategy: :one_for_one, name: CultivarKernel.Supervisor)
+    children = gateway(state) ++ [CultivarKernel.Snapshots, CultivarKernel.Watchdog]
+    {:ok, supervisor} = Supervisor.start_link(children, strategy: :one_for_one, name: CultivarKernel.Supervisor)
+    # Watched rather than linked, so stopping it ends this function instead of killing the process that runs it.
+    Process.unlink(supervisor)
 
     # Stop the parts in order on TERM: the node first, so it is never left running without its kernel.
     System.trap_signal(:sigterm, fn ->
@@ -80,64 +83,24 @@ defmodule CultivarKernel do
     end
   end
 
+  @doc "Returns the directory the kernel's files are in."
+  def dir, do: __DIR__
+
   @doc "Returns the kernel's own directory, outside the checkout."
   def state, do: Path.expand(System.get_env("CULTIVAR_STATE") || "~/.cultivar")
 
-  @doc "Returns the environment for a program the kernel starts toward the node: the API keys taken out."
-  def node_env do
-    for name <- ~w(ANTHROPIC_API_KEY CULTIVAR_GATEWAY_OPENAI_KEY), do: {String.to_charlist(name), false}
-  end
+  @doc """
+  Returns the environment changes for a program the kernel starts toward the
+  node: the API keys taken out. In the form `System.cmd/3` takes; `port_env/0`
+  gives the same for `Port.open/2`.
+  """
+  def node_env, do: for(name <- ~w(ANTHROPIC_API_KEY CULTIVAR_GATEWAY_OPENAI_KEY), do: {name, nil})
+
+  @doc "Returns `node_env/0` in the form `Port.open/2` takes."
+  def port_env, do: for({name, nil} <- node_env(), do: {String.to_charlist(name), false})
 
   defp stop(message) do
     IO.puts(:stderr, "kernel: " <> message)
     System.halt(1)
-  end
-end
-
-defmodule CultivarKernel.Program do
-  @moduledoc """
-  Runs kernel/watchdog.sh, which runs the node. When it exits, the kernel stops,
-  as kernel/run.sh did when the watchdog it started exited.
-  """
-  use GenServer
-
-  def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
-
-  # Stopping waits for the watchdog to stop the node, which may take a few seconds.
-  def child_spec(arg), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [arg]}, shutdown: 30_000}
-
-  @impl true
-  def init(_) do
-    Process.flag(:trap_exit, true)
-    path = Path.join(CultivarKernel.root(), "kernel/watchdog.sh")
-    port = Port.open({:spawn_executable, path}, [:binary, :exit_status, :stderr_to_stdout, env: CultivarKernel.node_env()])
-    {:ok, %{port: port, pid: Port.info(port, :os_pid) |> elem(1)}}
-  end
-
-  @impl true
-  def handle_info({port, {:data, data}}, %{port: port} = state) do
-    IO.write(data)
-    {:noreply, state}
-  end
-
-  def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
-    IO.puts(:stderr, "kernel: the watchdog exited with status #{status}; stopping")
-    spawn(fn -> CultivarKernel.shutdown(Process.whereis(CultivarKernel.Supervisor)) end)
-    {:noreply, %{state | port: nil}}
-  end
-
-  def handle_info(_message, state), do: {:noreply, state}
-
-  @impl true
-  def terminate(_reason, %{port: nil}), do: :ok
-
-  def terminate(_reason, %{port: port, pid: pid}) do
-    System.cmd("kill", ["-TERM", Integer.to_string(pid)], stderr_to_stdout: true)
-
-    receive do
-      {^port, {:exit_status, _}} -> :ok
-    after
-      25_000 -> System.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
-    end
   end
 end

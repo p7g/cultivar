@@ -1,6 +1,6 @@
 defmodule Cultivar.AcceptanceTest do
   @moduledoc """
-  Runs a real node under the real watchdog, in a scratch copy of this project,
+  Runs a real node under the real watchdog (kernel/run.sh, with no gateway), in a scratch copy of this project,
   and talks to it over the console. Slow, so it is excluded by default:
 
       mix test --only acceptance
@@ -17,9 +17,13 @@ defmodule Cultivar.AcceptanceTest do
   @copied ~w(lib test kernel priv mix.exs .gitignore DESIGN.md README.md)
 
   setup_all do
+    # kernel/run.sh gives the node a console socket in data/, and a socket path may have at most 104 bytes on macOS. The
+    # temporary directory there is too deep (and reached through /var, a link to /private/var); /tmp is short.
+    tmp = if match?({:unix, :darwin}, :os.type()), do: "/private/tmp", else: System.tmp_dir!()
+
     root =
       Path.join(
-        System.tmp_dir!(),
+        tmp,
         "cultivar-acceptance-#{System.pid()}-#{System.unique_integer([:positive])}"
       )
 
@@ -147,8 +151,8 @@ defmodule Cultivar.AcceptanceTest do
     step("refuses a change that touches the kernel", fn ->
       before = head(root)
 
-      assert promote(console, "kernel/watchdog.sh", "#!/bin/sh\nexit 0\n", "neuter the watchdog") ==
-               ~s|cultivar> done: => {:kernel_touched, ["kernel/watchdog.sh"]}|
+      assert promote(console, "kernel/watchdog.ex", "defmodule CultivarKernel.Watchdog do\nend\n", "neuter the watchdog") ==
+               ~s|cultivar> done: => {:kernel_touched, ["kernel/watchdog.ex"]}|
 
       assert promote(console, "mix.exs", "# gone\n", "drop mix.exs") ==
                ~s|cultivar> done: => {:kernel_touched, ["mix.exs"]}|
@@ -440,7 +444,7 @@ defmodule Cultivar.AcceptanceTest do
         "sh",
         [
           "-c",
-          "mkdir -p data; nohup kernel/watchdog.sh >/dev/null 2>&1 & echo $! > data/watchdog.pid"
+          "mkdir -p data; nohup kernel/run.sh >>data/run.log 2>&1 & echo $! > data/watchdog.pid"
         ],
         cd: root,
         env: env
@@ -449,8 +453,10 @@ defmodule Cultivar.AcceptanceTest do
 
   defp stop_watchdog(root) do
     with {:ok, pid} <- File.read(Path.join(root, "data/watchdog.pid")) do
-      System.cmd("kill", [String.trim(pid)], stderr_to_stdout: true)
-      Process.sleep(3_000)
+      pid = String.trim(pid)
+      System.cmd("kill", [pid], stderr_to_stdout: true)
+      # The kernel stops the node before it exits, which takes a few seconds.
+      Enum.find(1..30, fn _ -> elem(System.cmd("kill", ["-0", pid], stderr_to_stdout: true), 1) != 0 or (Process.sleep(1_000) && false) end)
       File.rm(Path.join(root, "data/watchdog.pid"))
     end
 

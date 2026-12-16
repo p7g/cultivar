@@ -158,7 +158,7 @@ defmodule Cultivar.SandboxTest do
 
     step("cannot change the kernel, though the rest of the checkout is writable", fn ->
       for file <-
-            ~w(kernel/watchdog.sh kernel/sandbox.sh kernel/gateway.exs kernel/smoke_test.exs kernel/INVARIANTS.md mix.exs) do
+            ~w(kernel/watchdog.ex kernel/sandbox.sh kernel/gateway.exs kernel/smoke_test.exs kernel/INVARIANTS.md mix.exs) do
         assert inside(console, "File.write(#{inspect(Path.join(root, file))}, \"x\")") == @refused
 
         assert inside(console, "File.rm(#{inspect(Path.join(root, file))})") in [
@@ -178,7 +178,7 @@ defmodule Cultivar.SandboxTest do
       # A hard link is a second name for the same file, and that name would be writable.
       assert inside(
                console,
-               "File.ln(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, #{inspect(Path.join(root, "data/watchdog-link"))})"
+               "File.ln(#{inspect(Path.join(root, "kernel/watchdog.ex"))}, #{inspect(Path.join(root, "data/watchdog-link"))})"
              ) in [@refused, "{:error, :exdev}"]
 
       assert inside(console, "File.write(#{inspect(Path.join(root, "data/probe"))}, \"x\")") ==
@@ -187,7 +187,7 @@ defmodule Cultivar.SandboxTest do
       assert inside(console, "File.write(\"/usr/bin/probe\", \"x\")") in [@refused, "{:error, :eperm}"]
       shared = if @macos, do: Path.join(state, "run/probe"), else: "/run/cultivar/probe"
       assert inside(console, "File.write(#{inspect(shared)}, \"x\")") == @refused
-      assert File.read!(Path.join(root, "kernel/watchdog.sh")) =~ "The watchdog."
+      assert File.read!(Path.join(root, "kernel/watchdog.ex")) =~ "The watchdog and the snapshot timer."
     end)
 
     if @macos do
@@ -219,7 +219,7 @@ defmodule Cultivar.SandboxTest do
                  ~s|{out, _} = System.cmd("security", ["dump-keychain"], stderr_to_stdout: true); out =~ "keychain:"|
                ) == "false"
 
-        assert inside(console, "File.chmod(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, 0o777)") ==
+        assert inside(console, "File.chmod(#{inspect(Path.join(root, "kernel/watchdog.ex"))}, 0o777)") ==
                  @refused
       end)
     else
@@ -247,7 +247,7 @@ defmodule Cultivar.SandboxTest do
                  ~s|elem(System.cmd("unshare", ["-Urm", "true"], stderr_to_stdout: true), 1) != 0|
                ) == "true"
 
-        assert inside(console, "File.write(#{inspect(Path.join(kernel, "watchdog.sh"))}, \"x\")") ==
+        assert inside(console, "File.write(#{inspect(Path.join(kernel, "watchdog.ex"))}, \"x\")") ==
                  "{:error, :erofs}"
       end)
     end
@@ -260,7 +260,7 @@ defmodule Cultivar.SandboxTest do
         # nothing can list them (ps and pgrep fail), read them or signal them.
         assert inside(
                  console,
-                 ~s|{out, _} = System.cmd("sh", ["-c", "pgrep -f gateway.exs; pgrep -f watchdog.sh"], stderr_to_stdout: true); out =~ ~r/^[0-9]+$/m|
+                 ~s|{out, _} = System.cmd("sh", ["-c", "pgrep -f kernel.exs; pgrep -f gateway"], stderr_to_stdout: true); out =~ ~r/^[0-9]+$/m|
                ) == "false"
 
         assert inside(
@@ -270,7 +270,7 @@ defmodule Cultivar.SandboxTest do
       else
         assert inside(
                  console,
-                 ~s|for p <- File.ls!("/proc"), p =~ ~r/^[0-9]+$/, {:ok, c} <- [File.read("/proc/" <> p <> "/cmdline")], c =~ "kernel.exs" or c =~ "gateway" or c =~ "watchdog.sh" or c =~ "kernel/run.sh", do: p|
+                 ~s|for p <- File.ls!("/proc"), p =~ ~r/^[0-9]+$/, {:ok, c} <- [File.read("/proc/" <> p <> "/cmdline")], c =~ "kernel.exs" or c =~ "gateway" or c =~ "kernel/run.sh", do: p|
                ) == "[]"
 
         # The launcher's process id on the host means nothing inside: there is no such process to signal.
@@ -345,7 +345,7 @@ defmodule Cultivar.SandboxTest do
 
       assert inside(
                console,
-               "File.write(#{inspect(Path.join(root, "kernel/watchdog.sh"))}, \"x\")"
+               "File.write(#{inspect(Path.join(root, "kernel/watchdog.ex"))}, \"x\")"
              ) == @refused
 
       assert inside(console, "Cultivar.Hello.hi()") == ":hi_from_inside"

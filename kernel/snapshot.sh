@@ -96,7 +96,7 @@ tidy() {
 }
 
 # Fetches the checkout's refs into the mirror. Git on the checkout reads the node's repository and its config, so it
-# runs inside the sandbox, as every git command on the checkout does (see kernel/watchdog.sh), and skips the system-wide
+# runs inside the sandbox, as every git command on the checkout does (see kernel/watchdog.ex), and skips the system-wide
 # config, which the sandbox does not show. It writes a bundle of every ref and HEAD, leaving out what the mirror already
 # has. The mirror's git reads only that file.
 mirror() {

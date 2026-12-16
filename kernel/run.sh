@@ -11,7 +11,7 @@
 # ANTHROPIC_API_KEY for this command. It is given to the gateway and to nothing
 # else. Talk to the node with:  nc -U data/console.sock
 #
-# Environment (see also gateway.exs, sandbox.sh and watchdog.sh):
+# Environment (see also gateway.ex, watchdog.ex and sandbox.sh):
 #   CULTIVAR_STATE     the gateway's directory, outside the checkout   (default ~/.cultivar)
 #   CULTIVAR_SANDBOX   "on" (default) or "off"
 #   CULTIVAR_BACKEND   "anthropic" (default) or "fake"; with "fake" no gateway is started

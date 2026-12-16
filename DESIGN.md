@@ -98,8 +98,13 @@ refuses any change that touches these, and inside the sandbox they are mounted
 read-only, so the node cannot change them directly either. Only a human changes
 them, by hand.
 
-- `kernel/run.sh` starts the system: the gateway, then the watchdog.
-- `kernel/gateway.exs` is a separate OS process that holds the API keys, adds
+- `kernel/run.sh` starts the system: with a cluster, the outside half of the
+  link, then the kernel.
+- `kernel/kernel.exs` is the kernel: one Elixir VM outside the sandbox, with a
+  supervisor over the gateway, the snapshots and the watchdog. It stops them on
+  SIGTERM, the node first.
+- `kernel/gateway.ex` runs in the kernel (or alone, from `kernel/gateway.exs`).
+  It holds the API keys, adds
   them to model calls, and enforces a budget kept on disk where the node cannot
   reach it. It forwards to one fixed address per provider (Anthropic's Messages
   API, and one OpenAI-style Chat Completions API) and serves nothing else.
@@ -139,13 +144,13 @@ them, by hand.
   each node still has no network (see "A cluster of nodes"). `kernel/node.sh`
   is what the watchdog starts inside the sandbox: the inside half of the link,
   in a cluster, and then the node.
-- `kernel/watchdog.sh` runs as a separate OS process, outside the sandbox. It
+- `kernel/watchdog.ex` runs in the kernel, outside the sandbox. It
   starts the node and watches its heartbeat. If the node dies or goes quiet
   while unverified code is checked out, it resets the source to the `last-good`
   tag and restarts. It guards against bugs, not against a hostile node: it
   trusts the `last-good` tag, which the node can move.
 - `kernel/snapshot.sh` keeps what lets any change inside the sandbox be undone,
-  in `$CULTIVAR_STATE`, where the node cannot reach. The watchdog runs it when
+  in `$CULTIVAR_STATE`, where the node cannot reach. The kernel runs it when the watchdog
   it starts, every `CULTIVAR_SNAPSHOT_EVERY_S` seconds (900 by default) and
   before it resets the source after a failure.
   - Code goes to a bare git mirror, `mirror.git`. The checkout's git, run in
