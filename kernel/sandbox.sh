@@ -25,7 +25,7 @@
 #                     through shims (asdf, mise): for example "$HOME/.asdf".
 #   CULTIVAR_API_SOCKET   the gateway's socket file on the host, if there is one.
 #   CULTIVAR_NODE_LINK_DIR  the directory of the link's socket files on the host, in a
-#                     cluster (see kernel/link.exs). Set by kernel/run.sh.
+#                     cluster (see kernel/link.ex). Set by the kernel.
 
 set -eu
 

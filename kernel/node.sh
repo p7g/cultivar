@@ -4,8 +4,8 @@
 # Run by the watchdog, through kernel/sandbox.sh, so this is the first thing
 # that runs inside the sandbox. Without a cluster it only starts the node.
 #
-# With a cluster (kernel/run.sh sets CULTIVAR_NODE_NAME) the node is started as
-# cultivar@NAME.cultivar, and the inside half of kernel/link.exs is started next to it.
+# With a cluster (the kernel sets CULTIVAR_NODE_NAME) the node is started as
+# cultivar@NAME.cultivar, and the inside half of the link (kernel/link.exs inside) is started next to it.
 # The node has no network: every peer is an address on its own loopback
 # (127.0.0.2, 127.0.0.3, ... in the order of CULTIVAR_NODE_PEERS), which the link
 # carries out of the sandbox. There is no port mapper: every node listens on

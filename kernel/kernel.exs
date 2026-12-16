@@ -6,5 +6,5 @@
 #
 # Run:  elixir kernel/kernel.exs         (kernel/run.sh does this for you)
 
-for file <- ~w(gateway.ex kernel.ex watchdog.ex), do: Code.require_file(file, __DIR__)
+for file <- ~w(gateway.ex link.ex kernel.ex watchdog.ex), do: Code.require_file(file, __DIR__)
 CultivarKernel.main(System.argv())

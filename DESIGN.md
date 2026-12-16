@@ -98,11 +98,10 @@ refuses any change that touches these, and inside the sandbox they are mounted
 read-only, so the node cannot change them directly either. Only a human changes
 them, by hand.
 
-- `kernel/run.sh` starts the system: with a cluster, the outside half of the
-  link, then the kernel.
+- `kernel/run.sh` starts the kernel in the foreground.
 - `kernel/kernel.exs` is the kernel: one Elixir VM outside the sandbox, with a
-  supervisor over the gateway, the snapshots and the watchdog. It stops them on
-  SIGTERM, the node first.
+  supervisor over the gateway, the outside half of the link in a cluster, the
+  snapshots and the watchdog. It stops them on SIGTERM, the node first.
 - `kernel/gateway.ex` runs in the kernel (or alone, from `kernel/gateway.exs`).
   It holds the API keys, adds
   them to model calls, and enforces a budget kept on disk where the node cannot
@@ -140,7 +139,7 @@ them, by hand.
 - `kernel/sandbox.sh` runs a command inside a bubblewrap container, or on macOS
   under a Seatbelt profile (`kernel/sandbox_macos.sh`). The node, and everything
   it starts, runs through it.
-- `kernel/link.exs` joins nodes on different machines into one cluster while
+- `kernel/link.ex` joins nodes on different machines into one cluster while
   each node still has no network (see "A cluster of nodes"). `kernel/node.sh`
   is what the watchdog starts inside the sandbox: the inside half of the link,
   in a cluster, and then the node.
@@ -415,8 +414,9 @@ boundary without giving the node a network.
 - The node only ever talks to its own loopback. Each peer is a loopback
   address there, in the order of the peer list, and every node listens on port
   9100 of its own loopback. There is no port mapper.
-- `kernel/link.exs` runs as two processes. The inside half joins the loopback
-  addresses to socket files. The outside half is the only part with a network:
+- `kernel/link.ex` runs in two places. The inside half, a process next to the
+  node (`kernel/link.exs inside`), joins the loopback addresses to socket files.
+  The outside half, in the kernel, is the only part with a network:
   it connects out only to the addresses in the owner's peer list
   (`CULTIVAR_CLUSTER_PEERS`), and accepts connections only from those hosts.
 - The outside half runs as the owner with no sandbox, so it never connects to a

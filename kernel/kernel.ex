@@ -36,7 +36,7 @@ defmodule CultivarKernel do
       "CULTIVAR_CONSOLE_PORT" => System.get_env("CULTIVAR_CONSOLE_PORT") || "0"
     })
 
-    children = gateway(state) ++ [CultivarKernel.Snapshots, CultivarKernel.Watchdog]
+    children = gateway(state) ++ link(state) ++ [CultivarKernel.Snapshots, CultivarKernel.Watchdog]
     {:ok, supervisor} = Supervisor.start_link(children, strategy: :one_for_one, name: CultivarKernel.Supervisor)
     # Watched rather than linked, so stopping it ends this function instead of killing the process that runs it.
     Process.unlink(supervisor)
@@ -66,6 +66,37 @@ defmodule CultivarKernel do
       :persistent_term.put(:gateway_log, log)
       System.put_env("CULTIVAR_API_SOCKET", socket)
       [Gateway]
+    end
+  end
+
+  # With a cluster, the outside half of the link, which joins this node to the other machines named in
+  # CULTIVAR_CLUSTER_PEERS. The node is told its own name and the peers' names, and is shown the file with the shared
+  # secret. It is told nothing about addresses.
+  defp link(state) do
+    case System.get_env("CULTIVAR_CLUSTER_NAME") do
+      name when name in [nil, ""] ->
+        []
+
+      name ->
+        cookie = Path.join(state, "cookie")
+        secret = with {:ok, text} <- File.read(cookie), do: String.trim(text), else: (_ -> "")
+        secret != "" || stop("a cluster needs a shared secret, the same on every machine. Put one in #{cookie} (readable only by you).")
+        secret =~ ~r/^[A-Za-z0-9_-]+$/ || stop("the shared secret in #{cookie} may hold only letters, digits, - and _")
+
+        # Checked here, before anything starts: wrong settings stop the kernel rather than restart the link forever.
+        {_, _, _, peers} = Link.settings()
+        for path <- Path.wildcard(Path.join(state, "run/peer-*.sock")), do: File.rm(path)
+        {:ok, log} = File.open(Path.join(state, "link.log"), [:append, :utf8])
+        :persistent_term.put(:link_log, log)
+
+        System.put_env(%{
+          "CULTIVAR_NODE_NAME" => name,
+          "CULTIVAR_NODE_PEERS" => Enum.map_join(peers, ",", &elem(&1, 0)),
+          "CULTIVAR_NODE_COOKIE_FILE" => cookie,
+          "CULTIVAR_NODE_LINK_DIR" => Path.join(state, "run")
+        })
+
+        [%{id: Link, start: {Link, :start_outside, []}}]
     end
   end
 

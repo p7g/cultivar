@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Starts the whole system in the foreground. Kernel file: the promoter refuses changes to it.
 #
-#   1. with a cluster, the outside half of the link (kernel/link.exs);
-#   2. the kernel (kernel/kernel.exs): the gateway, holding the API key, and the
-#      watchdog, which runs the node inside the sandbox. Both outside it.
+# It runs the kernel (kernel/kernel.exs): the gateway, which holds the API key,
+# the outside half of the link when there is a cluster, the snapshots, and the
+# watchdog, which runs the node inside the sandbox. All of them outside it.
 #
 # Usage: kernel/run.sh               (Ctrl-C stops everything)
 #
@@ -16,7 +16,7 @@
 #   CULTIVAR_SANDBOX   "on" (default) or "off"
 #   CULTIVAR_BACKEND   "anthropic" (default) or "fake"; with "fake" no gateway is started
 #   CULTIVAR_CLUSTER_NAME, CULTIVAR_CLUSTER_LISTEN, CULTIVAR_CLUSTER_PEERS
-#                  set these to join this node to others (see kernel/link.exs).
+#                  set these to join this node to others (see kernel/link.ex).
 #                  The shared secret is in $CULTIVAR_STATE/cookie.
 
 set -u
@@ -26,7 +26,6 @@ export CULTIVAR_STATE="${CULTIVAR_STATE:-$HOME/.cultivar}"
 export CULTIVAR_DATA="${CULTIVAR_DATA:-$ROOT/data}"
 export CULTIVAR_CONSOLE_SOCKET="${CULTIVAR_CONSOLE_SOCKET:-$CULTIVAR_DATA/console.sock}"
 export CULTIVAR_CONSOLE_PORT="${CULTIVAR_CONSOLE_PORT:-0}"
-LINK=""
 KERNEL=""
 
 case "$CULTIVAR_STATE/" in
@@ -39,48 +38,14 @@ chmod 700 "$CULTIVAR_STATE"
 # The kernel stops the node before it exits. Wait for it, so nothing is left running.
 stop() {
   [ -n "$KERNEL" ] && kill "$KERNEL" 2>/dev/null && wait "$KERNEL" 2>/dev/null
-  if [ -n "$LINK" ]; then
-    pkill -P "$LINK" 2>/dev/null
-    kill "$LINK" 2>/dev/null
-  fi
   exit 0
 }
 trap stop INT TERM
-
-# A cluster: the outside half of the link, which joins this node to the other
-# machines named in CULTIVAR_CLUSTER_PEERS. The node is told its own name and the
-# peers' names, and is shown the file with the shared secret. It is told nothing
-# about addresses.
-if [ -n "${CULTIVAR_CLUSTER_NAME:-}" ]; then
-  if [ ! -s "$CULTIVAR_STATE/cookie" ]; then
-    echo "run: a cluster needs a shared secret, the same on every machine. Put one in $CULTIVAR_STATE/cookie (readable only by you)." >&2
-    stop
-  fi
-  case "$(tr -d '\n' <"$CULTIVAR_STATE/cookie")" in *[!A-Za-z0-9_-]*) echo "run: the shared secret in $CULTIVAR_STATE/cookie may hold only letters, digits, - and _" >&2; stop ;; esac
-  rm -f "$CULTIVAR_STATE"/run/peer-*.sock
-  started="run $$ $(date +%s)"
-  echo "$started" >>"$CULTIVAR_STATE/link.log"
-  (
-    while true; do
-      elixir "$ROOT/kernel/link.exs" outside >>"$CULTIVAR_STATE/link.log" 2>&1 && true
-      [ $? -eq 2 ] && exit 2
-      sleep 2
-    done
-  ) &
-  LINK=$!
-  for _ in $(seq 1 100); do
-    sed -n "/^$started\$/,\$p" "$CULTIVAR_STATE/link.log" 2>/dev/null | grep -q "listening on" && break
-    kill -0 "$LINK" 2>/dev/null || { echo "run: the link did not start. See $CULTIVAR_STATE/link.log:" >&2; tail -3 "$CULTIVAR_STATE/link.log" >&2; stop; }
-    sleep 0.1
-  done
-  export CULTIVAR_NODE_NAME="$CULTIVAR_CLUSTER_NAME"
-  CULTIVAR_NODE_PEERS="$(echo "${CULTIVAR_CLUSTER_PEERS:-}" | tr ',' '\n' | sed 's/=.*//; s/^ *//; /^$/d' | paste -sd, -)"
-  export CULTIVAR_NODE_PEERS CULTIVAR_NODE_COOKIE_FILE="$CULTIVAR_STATE/cookie" CULTIVAR_NODE_LINK_DIR="$CULTIVAR_STATE/run"
-fi
 
 # +Bi: Ctrl-C reaches the kernel as the TERM sent by stop(), so it stops the node before it exits.
 elixir --erl "+Bi" "$ROOT/kernel/kernel.exs" &
 KERNEL=$!
 wait "$KERNEL"
+status=$?
 KERNEL=""
-stop
+exit "$status"
