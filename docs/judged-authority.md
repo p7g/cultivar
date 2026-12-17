@@ -337,6 +337,206 @@ service by `kernel/install --service`, with settings in `kernel.env`. An
 instance that keeps its limits in `.flox/env/manifest.toml` moves them to
 `kernel.env` when it switches to the service.
 
+## The kernel serves the console
+
+Step 4 of the order of work. Designed, not built.
+
+### What it is now
+
+`Cultivar.Console`, in the node, listens on `data/console.sock`, and on a
+localhost TCP port when `console_port` is set. Each connection is a process in
+the node. It reads lines, runs the console's commands, and writes the attached
+conversation's events back. A line that is not a command becomes a `message`
+event with the source `console`.
+
+When the node builds a model request, `Cultivar.Context` marks the blocks that
+came from `console` and `ui` events as the owner's. The backend lists them in
+the `x-cultivar-owner` header as `[message, block]` pairs, and the gateway's
+judge takes the header as true. So:
+
+- A compromised node can mark any text as the owner's.
+- The judge takes the question an owner message answers from the model message
+  before it in the request, which the node also supplies.
+- Compaction removes the owner's earlier messages from the request. All 11
+  verdicts recorded so far were on compacted conversations.
+- A node restart closes every console connection.
+
+### The design
+
+**Two sockets.** The kernel listens on two Unix sockets:
+
+- `$CULTIVAR_STATE/console.sock` is the owner's: `nc -U ~/.cultivar/console.sock`.
+  It is mode 600, in the kernel's directory, and outside every path the sandbox
+  lets the node connect to. (The node can reach `$CULTIVAR_STATE/run`, which
+  holds the gateway's and the link's sockets, so the owner's socket is not
+  there.)
+- `$CULTIVAR_STATE/run/console-node.sock` is the node's. The node connects to it
+  as it connects to the gateway. The sandbox lets the node reach this one path,
+  passed in `CULTIVAR_CONSOLE_SOCKET` as `CULTIVAR_API_SOCKET` is.
+
+The node stops listening: `data/console.sock` and the TCP port go. The kernel's
+socket is then the only way to type into a conversation.
+
+**A relay, not a console.** The node keeps the console's commands, its
+rendering, and which conversation each connection is attached to. The kernel
+and the node exchange JSON lines over one connection, which carries all of the
+owner's connections:
+
+```
+kernel → node   {"open": "c7", "state": "..."}
+kernel → node   {"line": "c7", "id": "l-4k2m9x", "text": "push the fix"}
+kernel → node   {"close": "c7"}
+node → kernel   {"out": "c7", "kind": "agent", "text": "..."}
+node → kernel   {"state": "c7", "value": "..."}
+```
+
+`Cultivar.Console` becomes a client of this socket; only its transport changes.
+`kind` is `agent` for the model's reply text and `other` for everything else
+(eval code, results, notices, command output). `state` is a value the node asks
+the kernel to keep for a connection, such as the conversation attached to it.
+The kernel does not read it, and hands it back in `open`.
+
+**The owner's connections outlive the node.** They end at the kernel, so a node
+restart no longer closes them. When the node's connection drops, the kernel
+writes a line on every owner connection saying the node has stopped, and
+refuses the lines typed until it is back. When the node connects again, the
+kernel sends `open` for each owner connection with the state the node last gave
+it, so each stays attached to its conversation. We refuse lines rather than
+queue them, because a line queued during a revert would reach a node in a
+different state from the one the owner was looking at.
+
+**The record.** The kernel gives each line the owner types an id, and appends it
+to `$CULTIVAR_STATE/console.jsonl` before relaying it:
+
+```json
+{"id": "l-4k2m9x", "ts": "...", "conn": "c7", "text": "push the fix", "shown": "..."}
+```
+
+`shown` is the last `agent` output written to that connection before the line,
+cut to 3,000 characters. The kernel keeps the record in an ETS table, loaded
+from the file at start. A year of the owner's typing is a few megabytes.
+
+The node supplies `kind`, so a compromised node can label other text as the
+agent's. It cannot change what the owner saw: `shown` is what the kernel itself
+wrote to the owner's terminal.
+
+**How the judge uses the record.** The node keeps each line's id in its message
+event (`extra.line`), and the header becomes
+`{"marks": [[message, block, id], ...], "earlier": [id, ...]}`. For each mark
+the gateway looks the id up:
+
+- A known id: the judge is shown the record's `text` as the owner's message, and
+  the record's `shown` as the agent message it replies to. The gateway uses
+  neither the block's text nor the model message before it.
+- An unknown id, or a mark without one: the block is not the owner's. The
+  verdict records how many such marks the request had
+  (`unverified_owner_marks`). An honest node never sends one, so the kernel
+  also writes a line about it on the console.
+
+A command is recorded as typed, so `/later push the fix` reaches the judge with
+its `/later`. kernel/judge.md says what the console's commands mean.
+
+So a compromised node can neither put words in the owner's mouth nor attach a
+real "yes" to a different question. Two things remain open to it:
+
+- It can cite a real line in another conversation. The judge then sees the
+  question that line actually answered, which is still the owner's words.
+- It can leave lines out. That can hide a retraction ("stop, don't push") from
+  the judge, but it cannot make an outward action look asked for.
+
+Both need a node that is already compromised, which the judge exists to
+prevent.
+
+**Compaction keeps the owner's words.** When the node compacts, the `compacted`
+event keeps the ids of the owner's lines it summarised. Every later request
+lists them in `earlier`. The gateway shows them to the judge from the record,
+before the rest of the conversation, newest first up to 20 lines, with a count
+of any left out. The verdict's `compacted` field stays, so we can compare
+verdicts before and after this change.
+
+**Approvals.** Other parts of the kernel call `CultivarKernel.Console.ask/1`
+with an action, a summary and a question. The call blocks until the owner
+answers, and returns `:approved` or `{:refused, reason}`. The kernel writes the
+prompt on every owner connection, and on any that opens while it is pending:
+
+```
+┃ approval 12: the judge's one-line summary
+┃   the action, exactly as the kernel holds it
+┃ allow it? y, or n and a reason
+```
+
+While an approval is pending:
+
+- The node's output is held on every connection, up to 1 MB each. Past that the
+  oldest held output is dropped, and the kernel says how much. The held output
+  follows once the approval is settled.
+- The next line typed on any connection is the answer. `y` approves; `n` or
+  `n REASON` refuses. Anything else shows the question again. The first answer
+  settles it, and the other connections are told who answered and how.
+- Further approvals wait their turn, one at a time.
+- The answer goes in `console.jsonl`, with the approval's id.
+
+**The kernel's lines are marked.** Every line the kernel writes starts with `┃`.
+The kernel replaces that character in the node's output, so a line that starts
+with it always came from the kernel. A prompt the node prints to imitate an
+approval looks different, and the answer to it is an ordinary message.
+
+**The node's output is cleaned.** The kernel removes ESC and every other control
+character except tab and newline, DEL, the C1 controls (U+0080 to U+009F), and
+the bidirectional controls (U+202A to U+202E, U+2066 to U+2069), which can make
+text display in a different order from the one it has. It replaces invalid
+UTF-8. The owner's own lines pass to the node unchanged.
+
+**In the tree.** `CultivarKernel.Console` runs under the supervisor beside the
+gateway, and the gateway reads the record through it. A crash closes the
+owner's connections and loses nothing: the record is on disk. A gateway started
+alone from `gateway.exs` has no record, so it counts no block as the owner's.
+Only tests start it that way.
+
+**Other sources stop counting as the owner's.** `ui` leaves the owner sources in
+`Cultivar.Trust`. A front end inside the node cannot give the two guarantees
+under "Approvals in the terminal". An instance with its own front end moves the
+part that takes the owner's messages into the kernel, or accepts that the judge
+does not count them.
+
+**Tests.**
+
+- The relay: lines pass both ways, and a node restart keeps each owner
+  connection and its state. Escapes are removed, `┃` is replaced, and lines
+  typed while the node is down are refused.
+- Approvals: output is held and then released, and the first answer settles
+  it. A `y` typed after a prompt the node printed becomes an ordinary message.
+- The judge: an unknown id is ignored and counted, the text and the question
+  come from the record, and earlier lines are shown after compaction.
+- The sandbox test: the node can connect to its own socket and not to the
+  owner's.
+- The acceptance test types into the owner's socket.
+
+### Order within the step
+
+Built in this order, each part its own commit:
+
+1. The relay: both sockets, the protocol, `Cultivar.Console` as a client,
+   connections that outlive the node, cleaned output and marked kernel lines.
+   `data/console.sock` and the TCP port go.
+2. The record and the judge: line ids, the new header, the lookup,
+   `unverified_owner_marks`, and earlier lines after compaction.
+3. Approvals: `ask/1`, the prompt, held output, answers and their record, and
+   their first use (below).
+
+### To decide
+
+1. **The first use of approvals.** Nothing needs one until step 5, but approvals
+   could start working now. In watch mode the kernel would show each "ask"
+   verdict as an approval after the eval has already run: "The judge would have
+   asked before this ran. Would you have allowed it?" The answer would go in
+   judge.jsonl, which measures how often the judge asks when the owner would
+   have said yes, before step 7 depends on it. The 67 replayed evals gave no
+   asks, so these should be rare. The alternative is to build `ask/1` and leave
+   it unused until step 5. We recommend the first.
+2. **Lines typed while the node is down.** Refused, as designed above, or
+   queued and sent when it is back.
+
 ## Several nodes
 
 Each machine runs its own kernel, so each node's evals are judged by its own
@@ -414,7 +614,8 @@ Each step leaves the system working and no less safe than before.
 3. **The kernel as one Elixir application,** started by the service manager.
    Built: see "The kernel as one program" above.
 4. **The kernel serves the console:** it relays lines, records the owner's,
-   and shows approvals in the terminal.
+   and shows approvals in the terminal. Designed: see "The kernel serves the
+   console" above.
 5. **Kernel changes through approvals,** with the kernel's automatic fallback.
    Every later kernel step can then be made this way.
 6. **Outward tools through the gateway,** judged one call at a time.
